@@ -153,6 +153,10 @@ export default {
 };
 ```
 
+## 스킬
+
+Claude Code, Gemini(Antigravity), Codex/공용 에이전트에서 `aic`를 오케스트레이터로 쓰는 스킬을 [`skills/`](skills/README.md)에 함께 배포합니다. 포함 목록과 설치 위치는 [`skills/README.md`](skills/README.md)를 참고하세요.
+
 ## AI 오케스트레이터 연동
 
 ### Codex CLI에서 MCP 사용
