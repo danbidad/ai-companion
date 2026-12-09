@@ -10,7 +10,7 @@ async function waitBriefly(promise, timeout = 250) {
 }
 
 export async function runStdioRpc(ctx, {
-  command, args, env, spawnCommand = spawnAgentProcess, version = '2.0',
+  command, args, env, spawnCommand = spawnAgentProcess, version = '2.0', ignoreNonJsonLines = false,
   onNotification, onRequest, onCancel, run, getSessionId, getOutput
 }) {
   const pending = new Map();
@@ -66,8 +66,20 @@ export async function runStdioRpc(ctx, {
     const stdoutLines = createLineSplitter(line => {
       if (!line.trim() || connectionError) return;
       ctx.logRaw?.(line);
+      let message;
       try {
-        const message = JSON.parse(line);
+        message = JSON.parse(line);
+      } catch (error) {
+        if (ignoreNonJsonLines) return;
+        disconnect(error);
+        return;
+      }
+      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+        if (ignoreNonJsonLines) return;
+        disconnect(new Error('Expected JSON-RPC object'));
+        return;
+      }
+      try {
         if (message.method && message.id !== undefined) {
           const result = onRequest?.(message.method, message.params ?? {});
           child.stdin.write(serialize(result === undefined

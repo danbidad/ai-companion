@@ -1,6 +1,6 @@
 import { styleText, stripVTControlCharacters } from 'node:util';
 import { accountHomeFor } from '../core/account-router.mjs';
-import { canonicalCommand, commands, optionSpecs } from './args.mjs';
+export { renderHelp } from './help.mjs';
 
 const segmenter = new Intl.Segmenter();
 const wide = /[\u1100-\u115f\u2329\u232a\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}/u;
@@ -114,21 +114,3 @@ export function renderQuotaReport(summaries) {
   }).join('\n\n');
 }
 
-export function renderHelp(command) {
-  if (!command) {
-    const rows = Object.entries(commands).filter(([name]) => name !== '__worker')
-      .map(([name, [args, , description]]) => [[name, args].filter(Boolean).join(' '), description]);
-    return ['Usage: aic <command> [options]', '', table(['COMMAND', 'DESCRIPTION'], rows), '',
-      'Aliases: task → run, ls / status → ps', 'Options: -h, --help   -v, --version',
-      'Run aic help <command> for command options.'].join('\n');
-  }
-  command = canonicalCommand(command);
-  if (!Object.hasOwn(commands, command)) throw new Error(`Unknown command '${command}'. See aic --help.`);
-  const [args, flags, description] = commands[command];
-  const options = [...flags.split(' ').filter(Boolean), 'help', 'version'].map(name => {
-    const [short, value] = optionSpecs[name];
-    const aliases = name === 'follow' ? '-f, -F' : short ? `-${short}` : '';
-    return `  ${aliases ? `${aliases}, ` : ''}--${name}${value ? ` <${value}>` : ''}`;
-  });
-  return [`Usage: aic ${command}${args ? ` ${args}` : ''} [options]`, description, '', ...options].join('\n');
-}

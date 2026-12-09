@@ -256,13 +256,17 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   ].join('\n'));
 
   const config = JSON.parse(await readFile(path.join(homeDir, 'config.json'), 'utf8'));
+  assert.equal(Object.hasOwn(config, 'roles'), false, 'init stores roles in roles.json');
   config.watchdog = { inactivityMs: 30_000, initialReportMs: 30_000, noReportMs: 30_000,
     repeatMs: 30_000, exitGraceMs: 30_000, silenceTimeoutMs: 5_000 };
-  config.roles['e2e-custom'] = {
+  await writeFile(path.join(homeDir, 'config.json'), JSON.stringify(config, null, 2));
+
+  const rolesConfig = JSON.parse(await readFile(path.join(homeDir, 'roles.json'), 'utf8'));
+  rolesConfig['e2e-custom'] = {
     description: 'Local E2E repair and resume role.', agent: 'mock-mjs', model: 'fixture-model-v1',
     effort: 'high', sandbox: 'danger', schema: 'code-change', cwd: workDir
   };
-  await writeFile(path.join(homeDir, 'config.json'), JSON.stringify(config, null, 2));
+  await writeFile(path.join(homeDir, 'roles.json'), JSON.stringify(rolesConfig, null, 2));
 
   const roles = await cliJson(homeDir, ['roles', '--json'], { children });
   assert.ok(Array.isArray(roles));
@@ -457,4 +461,98 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.equal(mcpResult.status, 'completed');
   assert.equal(mcpResult.taskId, mcpRun.taskId);
   workerPids.delete(mcpRun.pid);
+
+  // Configure an unavailable adapter and verify CLI dry-run + MCP run_task fall back to an overriding agent,
+  // and verify explicit agent without an override uses agent defaultModel when the role uses default model.
+  config.customAdapters = {
+    'unavailable-mock': {
+      type: 'cli',
+      displayName: 'Unavailable Mock',
+      command: 'definitely-missing-aic-binary-xyz',
+      outputFormat: 'text',
+      sandboxModes: ['read-only']
+    }
+  };
+  config.agents ??= {};
+  config.agents['mock-mjs'] = {
+    defaultModel: 'mjs-default-model',
+    roles: {
+      'e2e-fallback': { model: 'mjs-override-model', effort: 'low' }
+    }
+  };
+  config.agents['mock-json'] = {
+    defaultModel: 'json-default-model'
+  };
+  await writeFile(path.join(homeDir, 'config.json'), JSON.stringify(config, null, 2));
+
+  rolesConfig['e2e-fallback'] = {
+    description: 'Fallback role when primary is unavailable.',
+    agent: 'unavailable-mock',
+    model: 'missing-model',
+    effort: 'high',
+    sandbox: 'read-only',
+    cwd: workDir
+  };
+  rolesConfig['e2e-default-model'] = {
+    description: 'Role using default model.',
+    agent: 'mock-mjs',
+    model: null,
+    effort: 'medium',
+    sandbox: 'read-only',
+    cwd: workDir
+  };
+  await writeFile(path.join(homeDir, 'roles.json'), JSON.stringify(rolesConfig, null, 2));
+
+  const fallbackPreview = await cliJson(homeDir, [
+    'run', '--role', 'e2e-fallback', '--dry-run', '--json', 'probe'
+  ], { children });
+  assert.equal(fallbackPreview.plan.agent, 'mock-mjs');
+  assert.equal(fallbackPreview.plan.model, 'mjs-override-model');
+  assert.equal(fallbackPreview.plan.effort, 'low');
+
+  const defaultModelPreview = await cliJson(homeDir, [
+    'run', '--role', 'e2e-default-model', '--agent', 'mock-json', '--dry-run', '--json', 'probe'
+  ], { children });
+  assert.equal(defaultModelPreview.plan.agent, 'mock-json');
+  assert.equal(defaultModelPreview.plan.model, 'json-default-model');
+  assert.equal(defaultModelPreview.plan.effort, 'medium');
+
+  await mcp.close();
+  mcp = createMcpClient(homeDir, children);
+  await mcp.request(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } });
+  const mcpFallbackRun = parseToolValue(await mcp.request(2, 'tools/call', {
+    name: 'run_task',
+    arguments: { prompt: 'MOCK_MODE:mcp-fallback', role: 'e2e-fallback', cwd: workDir, noProtocol: true }
+  }));
+  workerPids.add(mcpFallbackRun.pid);
+  assert.equal(mcpFallbackRun.agent, 'mock-mjs');
+  assert.equal(mcpFallbackRun.model, 'mjs-override-model');
+  assert.equal(mcpFallbackRun.effort, 'low');
+  const mcpFallbackWait = parseToolValue(await mcp.request(3, 'tools/call', {
+    name: 'wait_events',
+    arguments: { taskIds: [mcpFallbackRun.taskId], any: true, wakeOnAlert: false, silenceTimeoutSec: 5, timeoutSec: 10 }
+  }));
+  assert.equal(mcpFallbackWait.status, 'completed');
+  workerPids.delete(mcpFallbackRun.pid);
+
+  // Verify --exclude CLI flag in help, dry-run planning, and conflict rejection with --account.
+  const helpRun = await cli(homeDir, ['help', 'run'], { children });
+  assert.match(helpRun.stdout, /--exclude <a,b>/);
+
+  const excludePreview = await cliJson(homeDir, [
+    'run', '--agent', 'mock-mjs', '--exclude', 'acc-a,acc-b', '--dry-run', '--json', 'probe'
+  ], { children });
+  assert.equal(excludePreview.plan.exclude, 'acc-a,acc-b');
+
+  const conflict = await runProcess(process.execPath, [
+    BIN_PATH, 'run', '--agent', 'mock-mjs', '--account', 'acc-a', '--exclude', 'acc-b', '--dry-run', 'probe'
+  ], { homeDir, children });
+  assert.notEqual(conflict.code, 0);
+  assert.match(conflict.stderr, /cannot be combined/);
+
+  const badExclude = await runProcess(process.execPath, [
+    BIN_PATH, 'run', '--agent', 'mock-mjs', '--exclude', 'acc-a,,acc-b', '--dry-run', 'probe'
+  ], { homeDir, children });
+  assert.notEqual(badExclude.code, 0);
+  assert.match(badExclude.stderr, /--exclude requires a comma-separated list/);
 });

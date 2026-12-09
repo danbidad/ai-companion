@@ -8,7 +8,7 @@ import test from 'node:test';
 import { APP_NAME, APP_VERSION, EVENT_TYPES, TASK_STATUS } from '../src/contracts.mjs';
 import { loadConfig } from '../src/core/config.mjs';
 import { createMcpServer } from '../src/mcp/server.mjs';
-import { startWebServer } from '../src/monitor/web-server.mjs';
+import { browserLaunchCommand, startWebServer } from '../src/monitor/web-server.mjs';
 import { renderTuiFrame } from '../src/monitor/tui.mjs';
 
 const HOME_DIR = 'C:\\ai-companion-test-home';
@@ -273,10 +273,60 @@ test('web dashboard root and health expose the page and APP constants', async ()
     assert.ok(html.includes(JSON.stringify(TASK_STATUS)));
     assert.ok(html.includes(JSON.stringify(EVENT_TYPES)));
     assert.doesNotMatch(html, /__(?:APP_NAME|TASK_STATUSES|EVENT_TYPES)__/);
+    const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1];
+    assert.ok(script);
+    new Function(script);
+    assert.ok(script.includes("defaultAgent.id = 'settings-default-agent'"));
+    assert.ok(script.includes("roleAgent.id = 'settings-role-agent'"));
+    assert.ok(script.includes("rolePicker.id = 'settings-agent-role-picker'"));
+    assert.ok(script.includes("addButton.id = 'settings-add-agent-role'"));
+    assert.ok(script.includes("table = node('table', undefined, 'roles-table')"));
+    assert.ok(script.includes('agentInfo().get(selectedAgent)?.defaultAccount'));
+    assert.ok(script.includes('/api/models/refresh'));
 
     const healthResponse = await fetch(`${web.url}/api/health`);
     assert.equal(healthResponse.status, 200);
     assert.deepEqual(await healthResponse.json(), { ok: true, app: APP_NAME, version: APP_VERSION });
+  });
+});
+
+test('browserLaunchCommand selects cmd.exe start on win32 and native launchers elsewhere', () => {
+  const url = 'http://127.0.0.1:47821';
+  assert.deepEqual(browserLaunchCommand(url, 'win32', { ComSpec: 'C:\\Windows\\System32\\cmd.exe' }), [
+    'C:\\Windows\\System32\\cmd.exe', ['/d', '/c', 'start', '', url]
+  ]);
+  assert.deepEqual(browserLaunchCommand(url, 'win32', {}), ['cmd.exe', ['/d', '/c', 'start', '', url]]);
+  assert.deepEqual(browserLaunchCommand(url, 'darwin', {}), ['open', [url]]);
+  assert.deepEqual(browserLaunchCommand(url, 'linux', {}), ['xdg-open', [url]]);
+});
+
+test('web models routes return cached catalog and refresh on POST', async () => {
+  const cached = { path: 'C:\\tmp\\models.json', exists: true, updatedAt: '2026-12-09T00:00:00.000Z', agents: { codex: { models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' }] } } };
+  const refreshCalls = [];
+  await withWeb(makeStore(), async web => {
+    const initial = await fetch(`${web.url}/api/models`);
+    assert.equal(initial.status, 200);
+    assert.deepEqual(await initial.json(), cached);
+
+    const crossSite = await fetch(`${web.url}/api/models/refresh`, {
+      method: 'POST', headers: { origin: 'http://evil.example', 'content-type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    assert.equal(crossSite.status, 403);
+
+    const refreshed = await fetch(`${web.url}/api/models/refresh`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ agent: 'codex' })
+    });
+    assert.equal(refreshed.status, 200);
+    assert.equal((await refreshed.json()).updatedAt, '2026-12-09T01:00:00.000Z');
+    assert.deepEqual(refreshCalls, ['codex']);
+  }, {
+    getModels: async () => cached,
+    refreshModels: async agent => {
+      refreshCalls.push(agent);
+      return { ...cached, updatedAt: '2026-12-09T01:00:00.000Z' };
+    }
   });
 });
 
@@ -398,7 +448,11 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     assert.ok(metadata.config.roles.explore);
 
     const candidate = structuredClone(metadata.config);
+    assert.equal(metadata.options.validEfforts.includes('ultra'), false);
     candidate.roles.dashboard_test = { agent: 'codex', model: 'web-model', effort: 'low', sandbox: 'read-only' };
+    candidate.agents.codex.roles = {
+      review: { model: 'gpt-6.2-sol', effort: 'xhigh' }
+    };
     candidate.customAdapters = {
       dashboard_fixture: { type: 'cli', displayName: 'Dashboard fixture', command: 'missing-test-command', args: [] }
     };
@@ -415,6 +469,8 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     const saved = await savedResponse.json();
     assert.equal(saved.ok, true);
     assert.equal(saved.config.roles.dashboard_test.model, 'web-model');
+    assert.equal(saved.config.agents.codex.roles.review.model, 'gpt-6.2-sol');
+    assert.equal(saved.config.agents.codex.roles.review.effort, 'xhigh');
     assert.equal(saved.config.customAdapters.dashboard_fixture.displayName, 'Dashboard fixture');
     assert.equal(saved.exists, true);
 
@@ -454,7 +510,13 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     assert.equal(Object.hasOwn(reset.config, 'customAdapters'), false);
     assert.deepEqual(loadConfig({ homeDir }).agents.codex.accounts, {});
     const persisted = JSON.parse(await readFile(path.join(homeDir, 'config.json'), 'utf8'));
-    assert.equal(persisted.agents.codex.accounts, null, 'reset with importCodex false persists the account deletion marker');
+    const persistedRoles = JSON.parse(await readFile(path.join(homeDir, 'roles.json'), 'utf8'));
+    const persistedAccounts = JSON.parse(await readFile(path.join(homeDir, 'accounts.json'), 'utf8'));
+    assert.equal(Object.hasOwn(persisted, 'roles'), false, 'roles are not persisted inside config.json');
+    assert.equal(Object.hasOwn(persistedRoles, 'dashboard_test'), false, 'reset removes custom roles from roles.json');
+    assert.ok(persistedRoles.explore, 'reset restores default roles in roles.json');
+    assert.equal(Object.hasOwn(persisted.agents.codex, 'accounts'), false, 'accounts are not persisted inside config.json');
+    assert.deepEqual(persistedAccounts, { codex: {} }, 'reset with importCodex false persists empty accounts.json');
   } finally {
     await web?.close();
     os.homedir = originalHomedir;
@@ -509,6 +571,14 @@ test('web config save invalidates primed role and agent registry data', async t 
     const quota = await quotaResponse.json();
     assert.deepEqual(quota.quotas[0].accounts.map(account => account.account), ['quota_fixture'],
       'the newly configured non-Codex account appears without invoking a Codex quota command');
+
+    // When a default logged-in profile exists, /api/agents and /api/quota expose it even without explicit registration.
+    const defaultClaudeHome = path.join(isolatedUserHome, '.claude');
+    await mkdir(defaultClaudeHome, { recursive: true });
+    const agentsWithDefault = await (await fetch(`${web.url}/api/agents`)).json();
+    const claudeInfo = agentsWithDefault.agents.find(agent => agent.id === 'claude');
+    assert.deepEqual(claudeInfo.defaultAccount, { alias: 'default', home: defaultClaudeHome });
+    await rm(defaultClaudeHome, { recursive: true, force: true });
 
     const reset = await fetch(`${web.url}/api/config/reset`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ importCodex: false })
@@ -593,11 +663,19 @@ test('MCP initialize and tools/list expose protocol version and all ten tools', 
     'cancel_task', 'list_roles', 'list_agents', 'get_quota'
   ]);
   assert.equal(tools.length, 10);
+  const runTaskProps = tools.find(item => item.name === 'run_task').inputSchema.properties;
+  assert.equal(runTaskProps.exclude.type, 'string');
   const waitEvents = tools.find(item => item.name === 'wait_events').inputSchema.properties;
   assert.equal(waitEvents.any.default, true);
   assert.equal(waitEvents.wakeOnAlert.default, true);
   assert.equal(waitEvents.silenceTimeoutSec.default, 600);
   assert.equal(waitEvents.timeoutSec.default, 0);
+  for (const item of tools) {
+    assert.ok(item.description?.trim(), `missing description for tool ${item.name}`);
+    for (const [propName, prop] of Object.entries(item.inputSchema.properties)) {
+      assert.ok(prop.description?.trim(), `missing description for ${item.name}.${propName}`);
+    }
+  }
 });
 
 // Contract (user request: MCP run_task and resume_task): injected planner, runtime preparers, and detached launcher receive the request and return task IDs and launch status.
@@ -607,7 +685,7 @@ test('MCP run_task and resume_task use flat injected core dependencies', async (
     jsonrpc: '2.0',
     id: 3,
     method: 'tools/call',
-    params: { name: 'run_task', arguments: { prompt: 'Implement the feature', role: 'reviewer', model: 'gpt-test' } }
+    params: { name: 'run_task', arguments: { prompt: 'Implement the feature', role: 'reviewer', model: 'gpt-test', exclude: 'acc1' } }
   });
   const run = toolResult(runResponse);
   assert.equal(run.isError, false);
@@ -623,7 +701,7 @@ test('MCP run_task and resume_task use flat injected core dependencies', async (
   });
   assert.deepEqual(calls.resolveExecutionPlan[0], {
     config: { source: 'test-config' },
-    overrides: { role: 'reviewer', model: 'gpt-test' }
+    overrides: { role: 'reviewer', model: 'gpt-test', exclude: 'acc1' }
   });
   assert.equal(calls.prepareNewTask[0].promptText, 'Implement the feature');
   assert.equal(calls.prepareNewTask[0].homeDir, HOME_DIR);

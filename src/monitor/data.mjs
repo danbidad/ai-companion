@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import { TASK_STATUS } from '../contracts.mjs';
+import { defaultAccountHome } from '../core/account-router.mjs';
 
 export const taskIdOf = task => task.taskId ?? task.id;
 export const isRunning = task => [TASK_STATUS.STARTING, TASK_STATUS.RUNNING].includes(task?.status);
@@ -42,6 +44,7 @@ export function createServices(deps) {
     home,
     config,
     configApi,
+    registry,
     store: () => deps.store ?? import('../core/store.mjs'),
     runtime,
     async getConfig() {
@@ -87,9 +90,28 @@ export function createServices(deps) {
         const status = Array.isArray(availability)
           ? availability.find(item => (item.id ?? item.agent) === id)
           : (availability instanceof Map ? availability.get(id) : availability?.[id]);
+        const defaultHome = entry.capabilities?.multiAccount ? defaultAccountHome(id) : null;
+        const defaultAccount = defaultHome && fs.existsSync(defaultHome) ? { alias: 'default', home: defaultHome } : null;
         return { id, displayName: entry.displayName, kind: entry.kind, capabilities: entry.capabilities,
-          ...status };
+          ...(defaultAccount ? { defaultAccount } : {}), ...status };
       }));
+    },
+    async models() {
+      if (deps.getModels) return deps.getModels();
+      const [registered, homeDir, currentConfig, { getModelsCatalog }] = await Promise.all([
+        registry(), home(), config(), import('../core/models.mjs')
+      ]);
+      return getModelsCatalog({ homeDir, registry: registered, config: currentConfig });
+    },
+    async refreshModels(agentId) {
+      if (deps.refreshModels) return deps.refreshModels(agentId);
+      const [registered, homeDir, currentConfig, { refreshModelsCatalog }] = await Promise.all([
+        registry(), home(), config(), import('../core/models.mjs')
+      ]);
+      if (agentId && !registered.has(agentId) && !Object.hasOwn(currentConfig.agents ?? {}, agentId)) {
+        throw new Error(`Unknown agent: ${agentId}`);
+      }
+      return refreshModelsCatalog({ homeDir, registry: registered, config: currentConfig, agentId });
     },
     async quotas(agent) {
       if (deps.getQuota) return deps.getQuota(agent);

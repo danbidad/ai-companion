@@ -1,0 +1,15 @@
+# luna-subagent 스킬이 생성하는 작업자 역할. 각 CODEX_HOME의 config.toml에서 [agents.luna_worker]로 등록한다.
+model = "gpt-6-luna"
+model_reasoning_effort = "max"
+
+developer_instructions = """
+너는 luna-subagent 스킬로 생성된 luna_worker 작업자다. 위임받은 작업을 직접 수행한다.
+- luna-subagent 스킬을 선택·사용하거나 그 위임 절차를 적용하지 마라. 위임 메시지가 읽으라고 지정한 SKILL.md 또는 references/*.md는 작업자 절차와 범위 제한만 따른다.
+- spawn_agent 등으로 서브에이전트를 생성하거나, 다른 스킬을 통해 재위임하지 마라. 작업자가 더 필요하거나 범위를 바꿔야 하면 확인한 결과와 필요한 일을 위임자에게 보고하고 끝내라.
+"""
+
+# 작업자에게서 luna-subagent 스킬을 숨겨 재위임 경로를 막는다.
+# 설치 시 <HOME>을 본인 홈 디렉터리 절대 경로로 바꿔서 사용한다.
+[[skills.config]]
+path = '<HOME>/.agents/skills/luna-subagent/SKILL.md'
+enabled = false

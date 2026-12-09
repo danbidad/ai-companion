@@ -6,7 +6,7 @@ import {
 import { signalExitCode, stripBom } from '../utils/fs.mjs';
 import { getProcessCreationTime, isProcessAlive, matchesCreationTime, terminateProcessTree } from '../utils/process.mjs';
 import { loadConfig, resolveExecutionPlan, resolveHomeDir } from './config.mjs';
-import { accountHomeFor, selectAccount } from './account-router.mjs';
+import { accountHomeFor, resolveEffectiveAccounts, selectAccount } from './account-router.mjs';
 import { buildRepairPrompt, buildSchemaInstruction, loadSchema, resolveSchemaPath, validateStructuredOutput } from './schema-validator.mjs';
 import {
   addRunPrompt, appendEvent, appendRawLog, createTask, readRawLog, readResult, readTask, taskDir,
@@ -52,7 +52,7 @@ export function prepareResumeTask(taskId, {
     const sameAccount = overrides.account === undefined || overrides.account === meta.account;
     const candidate = {
       agent: meta.agent, account: meta.account, model: meta.model, effort: meta.effort, sandbox: meta.sandbox,
-      cwd: meta.cwd, schema: meta.schema, pool: meta.pool, excludeOrchestrator: meta.excludeOrchestrator,
+      cwd: meta.cwd, schema: meta.schema, pool: meta.pool, exclude: meta.exclude, excludeOrchestrator: meta.excludeOrchestrator,
       noProtocol: meta.noProtocol,
       ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined))
     };
@@ -61,10 +61,11 @@ export function prepareResumeTask(taskId, {
       ...candidate, config,
       role: role && Object.hasOwn(config.roles ?? {}, role) ? role : null,
       pool: candidate.account ? null : candidate.pool,
+      exclude: candidate.account ? null : candidate.exclude,
       excludeOrchestrator: candidate.account ? false : candidate.excludeOrchestrator
     });
-    if (overrides.account != null && (overrides.pool != null || overrides.excludeOrchestrator)) {
-      throw new Error('--account cannot be combined with --pool or --excludeOrchestrator.');
+    if (overrides.account != null && (overrides.pool != null || overrides.exclude != null || overrides.excludeOrchestrator)) {
+      throw new Error('--account cannot be combined with --pool, --exclude, or --exclude-orchestrator.');
     }
     const runCount = meta.runCount + 1;
     const promptFile = path.basename(addRunPrompt(taskId, runCount, promptText, { homeDir }));
@@ -186,11 +187,12 @@ export async function runTaskWorker(taskId, {
   try {
     adapter = registry.get(meta.agent);
     if (!adapter) throw new Error('No adapter registered for agent: ' + meta.agent);
-    const accounts = config.agents?.[meta.agent]?.accounts ?? {};
+    const accounts = resolveEffectiveAccounts({ agentId: meta.agent, adapter, config });
     if (!meta.account && adapter.capabilities?.multiAccount && Object.keys(accounts).length) {
       const selected = await selectAccount({
-        agentId: meta.agent, adapter, accounts, pool: meta.pool, excludeOrchestrator: meta.excludeOrchestrator,
-        quotaCost5h: meta.quotaCost5h, config, homeDir, taskId, runNumber
+        agentId: meta.agent, adapter, accounts, pool: meta.pool, exclude: meta.exclude,
+        excludeOrchestrator: meta.excludeOrchestrator, quotaCost5h: meta.quotaCost5h,
+        config, homeDir, taskId, runNumber
       });
       controller.signal.throwIfAborted();
       meta = updateTaskMeta(taskId, current => current.status === TASK_STATUS.RUNNING && current.runCount === runNumber

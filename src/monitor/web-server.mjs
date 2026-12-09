@@ -70,10 +70,18 @@ function json(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
+/**
+ * Build the platform-specific command and arguments used to open the dashboard URL.
+ * Windows uses `cmd.exe /d /c start` because `powershell.exe` exits without running `-Command` when spawned `detached: true`.
+ */
+export function browserLaunchCommand(url, platform = process.platform, env = process.env) {
+  if (platform === 'win32') return [env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '', url]];
+  if (platform === 'darwin') return ['open', [url]];
+  return ['xdg-open', [url]];
+}
+
 function openInBrowser(url) {
-  const [program, args] = process.platform === 'win32'
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Start-Process '${url}'`]]
-    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  const [program, args] = browserLaunchCommand(url);
   const browser = spawn(program, args, { detached: true, stdio: 'ignore', windowsHide: true });
   browser.on('error', () => {});
   browser.unref();
@@ -170,11 +178,15 @@ function streamEvents(response, { store, homeDir, eventPollMs, clients }) {
 
 export async function startWebServer({
   homeDir, store, cancelTask, getAgents, getRoles, getQuota, getConfig, saveConfig, resetConfig,
+  getModels, refreshModels,
   host = '127.0.0.1', port = 47821,
   openBrowser = false, allowPortFallback = true, eventPollMs = 800
 } = {}) {
   if (!loopback.has(host)) throw new Error('The dashboard requires a loopback host.');
-  const services = createServices({ homeDir, store, cancelTask, getAgents, getRoles, getQuota, getConfig, saveConfig, resetConfig });
+  const services = createServices({
+    homeDir, store, cancelTask, getAgents, getRoles, getQuota, getConfig, saveConfig, resetConfig,
+    getModels, refreshModels
+  });
   const clients = new Set();
   let closing;
   const server = http.createServer(async (request, response) => {
@@ -201,7 +213,27 @@ export async function startWebServer({
         if (pathname === '/api/config') return json(response, 200, await services.getConfig());
         if (pathname === '/api/roles') return json(response, 200, { roles: await services.roles() });
         if (pathname === '/api/agents') return json(response, 200, { agents: await services.agents() });
+        if (pathname === '/api/models') return json(response, 200, await services.models());
         if (pathname === '/api/quota') return json(response, 200, { quotas: await services.quotas(searchParams.get('agent') || undefined) });
+      }
+
+      if (request.method === 'POST' && pathname === '/api/models/refresh') {
+        if (!isDashboardRequest(request, authority.origin)) {
+          return json(response, 403, { error: 'Model refresh requires a dashboard request.' });
+        }
+        const { body, status, error } = await readConfigBody(request);
+        if (status) {
+          if (status === 413) response.setHeader('Connection', 'close');
+          return json(response, status, { error });
+        }
+        if (body != null && (typeof body !== 'object' || Array.isArray(body))) {
+          return json(response, 400, { error: 'Expected an object for refresh options.' });
+        }
+        const agent = body?.agent ?? (searchParams.get('agent') || undefined);
+        if (agent !== undefined && typeof agent !== 'string') {
+          return json(response, 400, { error: 'agent: expected a string.' });
+        }
+        return json(response, 200, await services.refreshModels(agent?.trim() || undefined));
       }
 
       const reset = request.method === 'POST' && pathname === '/api/config/reset';

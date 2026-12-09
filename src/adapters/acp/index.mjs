@@ -15,7 +15,7 @@ function resolveFallback(command, options) {
 
 export function createAcpAdapter({
   id, displayName, command, args = [], env, sandboxModes = SANDBOX_MODES,
-  resume = true, fallbackCommand, spawnCommand
+  resume = true, fallbackCommand, versionArgs = ['--version'], spawnCommand
 }) {
   if (typeof id !== 'string' || !id.trim() || typeof command !== 'string' || !command.trim()
       || !Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
@@ -28,10 +28,10 @@ export function createAcpAdapter({
       sandboxModes: [...sandboxModes], multiAccount: false, quotaAware: false
     },
     async checkAvailability() {
-      const availability = await checkBinaryAvailability(command);
+      const availability = await checkBinaryAvailability(command, versionArgs);
       if (availability.available) return availability;
       const fallback = resolveFallback(fallbackCommand);
-      return fallback ? checkBinaryAvailability(fallback) : availability;
+      return fallback ? checkBinaryAvailability(fallback, versionArgs) : availability;
     },
     classifyFailure: classifyCommonFailure,
     execute(ctx) {
@@ -43,7 +43,8 @@ export function createAcpAdapter({
 }
 
 export const createCommandCodeAdapter = () => createAcpAdapter({
-  id: 'command-code', displayName: 'Command Code', command: 'command-code', fallbackCommand: 'cmd', args: ['acp']
+  id: 'command-code', displayName: 'Command Code', command: 'command-code', fallbackCommand: 'cmd',
+  args: ['acp'], versionArgs: ['--version', '--no-auto-update']
 });
 export const createCopilotAdapter = () => createAcpAdapter({
   id: 'copilot', displayName: 'GitHub Copilot', command: 'copilot', args: ['--acp']

@@ -5,8 +5,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { APP_VERSION, EVENT_TYPES, TERMINAL_STATUSES } from '../contracts.mjs';
 import { createAdapterRegistry } from '../adapters/registry.mjs';
-import { selectAccount } from '../core/account-router.mjs';
+import { resolveEffectiveAccounts, selectAccount } from '../core/account-router.mjs';
 import { initConfig, listRoles, loadConfig, resolveExecutionPlan, resolveHomeDir } from '../core/config.mjs';
+import { resolveExecutionPlanAsync } from '../core/execution-plan.mjs';
 import { launchDetachedWorker } from '../core/detached-runner.mjs';
 import * as store from '../core/store.mjs';
 import { watchTasks } from '../core/watcher.mjs';
@@ -17,6 +18,7 @@ import { startTui } from '../monitor/tui.mjs';
 import { startWebServer } from '../monitor/web-server.mjs';
 import { stripBom } from '../utils/fs.mjs';
 import { parseArgs } from './args.mjs';
+import { helpData } from './help.mjs';
 import {
   renderAccountsTable, renderAgentsTable, renderEventLine, renderHelp, renderQuotaReport,
   renderResultOutput, renderRolesTable, renderTaskDetail, renderTaskTable
@@ -46,17 +48,17 @@ async function readPrompt(words, promptFile) {
 }
 
 function executionOverrides(options) {
-  const { agent, role, model, effort, schema, account, pool, excludeOrchestrator, cwd, noProtocol } = options;
+  const { agent, role, model, effort, schema, account, pool, exclude, excludeOrchestrator, cwd, noProtocol } = options;
   let { sandbox } = options;
   if ([sandbox !== undefined, options.write, options.danger].filter(Boolean).length > 1) {
     throw new Error('Choose one of --sandbox, --write, and --danger.');
   }
-  if (account !== undefined && (pool !== undefined || excludeOrchestrator)) {
-    throw new Error('--account cannot be combined with --pool or --exclude-orchestrator.');
+  if (account !== undefined && (pool !== undefined || exclude !== undefined || excludeOrchestrator)) {
+    throw new Error('--account cannot be combined with --pool, --exclude, or --exclude-orchestrator.');
   }
   if (options.write) sandbox = 'workspace-write';
   if (options.danger) sandbox = 'danger';
-  return { agent, role, model, effort, sandbox, schema, account, pool, excludeOrchestrator, cwd, noProtocol };
+  return { agent, role, model, effort, sandbox, schema, account, pool, exclude, excludeOrchestrator, cwd, noProtocol };
 }
 
 async function loadRegistry(homeDir, config) {
@@ -82,17 +84,20 @@ async function runCommand(command, positionals, options, homeDir) {
   const config = loadConfig({ homeDir });
   const registry = await loadRegistry(homeDir, config);
   const resuming = command === 'resume';
-  const plan = resuming ? null : resolveExecutionPlan({ config, ...overrides });
+  if (!resuming) resolveExecutionPlan({ config, ...overrides });
   const previous = resuming ? requireTask(positionals[0], homeDir) : null;
-  const adapter = requireAdapter(registry, overrides.agent ?? (previous ?? plan).agent);
+  if (resuming) requireAdapter(registry, overrides.agent ?? previous.agent);
   const promptText = await readPrompt(resuming ? positionals.slice(1) : positionals, options.promptFile);
+  const plan = resuming ? null : await resolveExecutionPlanAsync({ config, registry, homeDir, ...overrides });
+  const adapter = requireAdapter(registry, overrides.agent ?? (previous ?? plan).agent);
 
   if (options.dryRun) {
-    const accounts = config.agents?.[plan.agent]?.accounts ?? {};
+    const accounts = resolveEffectiveAccounts({ agentId: plan.agent, adapter, config });
     let selection;
     if (!plan.account && adapter.capabilities.multiAccount && Object.keys(accounts).length) {
       selection = await selectAccount({ agentId: plan.agent, adapter, accounts, pool: plan.pool,
-        excludeOrchestrator: plan.excludeOrchestrator, quotaCost5h: plan.quotaCost5h, config, homeDir, dryRun: true });
+        exclude: plan.exclude, excludeOrchestrator: plan.excludeOrchestrator,
+        quotaCost5h: plan.quotaCost5h, config, homeDir, dryRun: true });
     }
     const preview = { dryRun: true, plan, ...selection };
     if (options.json) printJson(preview);
@@ -105,7 +110,7 @@ async function runCommand(command, positionals, options, homeDir) {
 
   if (resuming) {
     const changesAgent = overrides.agent !== undefined && overrides.agent !== previous.agent;
-    const reroutesAccount = overrides.pool !== undefined || overrides.excludeOrchestrator === true;
+    const reroutesAccount = overrides.pool !== undefined || overrides.exclude !== undefined || overrides.excludeOrchestrator === true;
     if (overrides.account === undefined && (changesAgent || reroutesAccount)) overrides.account = null;
     if (changesAgent || (overrides.account !== undefined && overrides.account !== previous.account)) {
       overrides.agentSessionId = null;
@@ -237,7 +242,10 @@ async function serveUi(homeDir, options) {
 export async function main(argv = process.argv.slice(2)) {
   const { command, positionals, options } = parseArgs(argv);
   if (options.version) return print(APP_VERSION);
-  if (options.help || command === 'help') return print(renderHelp(command === 'help' ? positionals[0] : command));
+  if (options.help || command === 'help') {
+    const query = command === 'help' ? positionals.join(' ') : command;
+    return options.json ? printJson(helpData(query)) : print(renderHelp(query));
+  }
   const homeDir = path.resolve(resolveHomeDir());
   const [argument] = positionals;
   const output = (value, render) => options.json ? printJson(value) : print(render(value));
@@ -290,13 +298,18 @@ export async function main(argv = process.argv.slice(2)) {
       return output(await createServices({ homeDir }).agents(), renderAgentsTable);
     case 'accounts': {
       const config = loadConfig({ homeDir });
-      const accountsByAgent = Object.entries(config.agents ?? {}).map(([agent, entry]) => [agent, entry?.accounts ?? {}]);
-      if (argument && !accountsByAgent.some(([agent]) => agent === argument)) {
-        requireAdapter(await loadRegistry(homeDir, config), argument);
-        accountsByAgent.push([argument, {}]);
+      const registry = await loadRegistry(homeDir, config);
+      const agentIds = new Set(Object.keys(config.agents ?? {}));
+      if (argument && !agentIds.has(argument)) {
+        requireAdapter(registry, argument);
+        agentIds.add(argument);
       }
-      const selected = argument ? accountsByAgent.filter(([agent]) => agent === argument) : accountsByAgent;
-      return output(Object.fromEntries(selected), renderAccountsTable);
+      const selectedIds = argument ? [argument] : [...agentIds];
+      const accountsByAgent = Object.fromEntries(selectedIds.map(agent => [
+        agent,
+        resolveEffectiveAccounts({ agentId: agent, adapter: registry.get(agent), config })
+      ]));
+      return output(accountsByAgent, renderAccountsTable);
     }
     case 'quota':
       return output(await createServices({ homeDir }).quotas(argument), renderQuotaReport);
@@ -305,6 +318,13 @@ export async function main(argv = process.argv.slice(2)) {
         `Closed ${value.closed.length} lost task(s). ${value.alive.length} active task(s).`);
     case 'init':
       initConfig({ homeDir, importCodex: !options.noImportCodex, force: options.force });
-      return output({ path: path.join(homeDir, 'config.json') }, value => `Configuration: ${value.path}`);
+      return output(
+        {
+          path: path.join(homeDir, 'config.json'),
+          rolesPath: path.join(homeDir, 'roles.json'),
+          accountsPath: path.join(homeDir, 'accounts.json')
+        },
+        value => `Configuration: ${value.path}\nRoles: ${value.rolesPath}\nAccounts: ${value.accountsPath}`
+      );
   }
 }

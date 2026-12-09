@@ -12,6 +12,6 @@ export function createCodexAdapter(options = {}) {
     execute: ctx => executeCodex(ctx, options),
     classifyFailure: classifyCommonFailure,
     resolveAccountEnv: ({ home }) => ({ CODEX_HOME: home }),
-    quotaProvider: createCodexQuotaProvider()
+    quotaProvider: createCodexQuotaProvider(options)
   };
 }

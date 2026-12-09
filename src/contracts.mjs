@@ -33,7 +33,7 @@ export const TERMINAL_STATUSES = Object.freeze(new Set([
 
 export const SANDBOX_MODES = Object.freeze(['read-only', 'workspace-write', 'danger']);
 
-export const VALID_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+export const VALID_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 export const SCHEMA_PRESETS = Object.freeze(['code-change', 'investigate', 'test-run', 'review']);
 

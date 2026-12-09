@@ -1,0 +1,7 @@
+interface:
+  display_name: "Luna Subagent"
+  short_description: "탐색·테스트 작성·기계적 변경·UI 검증·대량 반복 작업을 Luna(gpt-6-luna)에 위임"
+  default_prompt: "$luna-subagent 스킬을 사용해 요청한 작업을 수행해 주세요."
+
+policy:
+  allow_implicit_invocation: true

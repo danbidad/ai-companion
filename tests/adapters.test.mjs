@@ -8,7 +8,10 @@ import { createAcpAdapter } from '../src/adapters/acp/index.mjs';
 import { createAgyAdapter, parseAgyStreamEvent } from '../src/adapters/agy/index.mjs';
 import { createClaudeAdapter, parseClaudeStreamEvent } from '../src/adapters/claude/index.mjs';
 import { createCodexAdapter } from '../src/adapters/codex/index.mjs';
-import { lastRateLimits, latestRollouts, readAccountUsage, readServerUsageAsync } from '../src/adapters/codex/quota.mjs';
+import {
+  fetchAccountRateLimits, lastRateLimits, latestRollouts, parseCodexRateLimits,
+  readAccountUsage, readServerUsageAsync
+} from '../src/adapters/codex/quota.mjs';
 import { createDeclarativeAdapter } from '../src/adapters/declarative/index.mjs';
 import { createAdapterRegistry } from '../src/adapters/registry.mjs';
 import { createLineSplitter, classifyCommonFailure, spawnAgentProcess } from '../src/adapters/common.mjs';
@@ -402,6 +405,135 @@ test('Codex quota prefers valid server pools and falls back to local rollout dat
   clock += 1;
   assert.deepEqual(await readServerUsageAsync(options), serverPools);
   assert.equal(calls, 2);
+});
+
+test('Codex quota parses app-server rate limits directly and falls back per failed account', async () => {
+  const parsedSwapped = parseCodexRateLimits({
+    rateLimitsByLimitId: {
+      codex: {
+        primary: { usedPercent: 35, windowDurationMins: 10080, resetsAt: 4_000_005_000 },
+        secondary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 4_000_001_000 }
+      }
+    },
+    rateLimits: {
+      primary: { usedPercent: 99, windowDurationMins: 300, resetsAt: 4_000_000_000 },
+      secondary: { usedPercent: 99, windowDurationMins: 10080, resetsAt: 4_000_000_000 }
+    }
+  });
+  assert.equal(parsedSwapped.codex_5h.remaining_percent, 88);
+  assert.equal(parsedSwapped.codex_weekly.remaining_percent, 65);
+  assert.equal(parsedSwapped.codex_5h.source, 'codex-rpc');
+
+  const unstarted = parseCodexRateLimits({
+    rateLimits: {
+      primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: null },
+      secondary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: null }
+    }
+  });
+  assert.equal(unstarted.codex_5h.resets_at, null);
+  assert.equal(unstarted.codex_5h.remaining_percent, 100);
+  assert.throws(() => parseCodexRateLimits({ rateLimits: { primary: { usedPercent: 10, windowDurationMins: 300 } } }),
+    /weekly window/i);
+  assert.throws(() => parseCodexRateLimits({
+    rateLimits: {
+      primary: { usedPercent: 101, windowDurationMins: 300, resetsAt: 4_000_001_000 },
+      secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: 4_000_005_000 }
+    }
+  }), /usedPercent/i);
+
+  const root = await makeTempRoot();
+  const alphaHome = path.join(root, 'alpha');
+  const betaHome = path.join(root, 'beta');
+  const betaSessions = path.join(betaHome, 'sessions', '2026');
+  await fs.promises.mkdir(alphaHome, { recursive: true });
+  await fs.promises.mkdir(betaSessions, { recursive: true });
+  await fs.promises.writeFile(path.join(betaSessions, 'rollout-fallback.jsonl'), `${quotaEvent(30, 55)}\n`);
+
+  const fixture = await writeFixture(root, 'mock-codex-quota.mjs', String.raw`
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin });
+process.stdout.write('non-json diagnostic banner\n');
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ id: msg.id, result: { serverInfo: { name: 'mock-codex' } } }) + '\n');
+  } else if (msg.method === 'account/rateLimits/read') {
+    if (process.env.CODEX_HOME?.endsWith('beta')) {
+      process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32000, message: 'not logged in' } }) + '\n');
+    } else {
+      process.stdout.write(JSON.stringify({
+        id: msg.id,
+        result: {
+          rateLimitsByLimitId: {
+            codex: {
+              primary: { usedPercent: 15, windowDurationMins: 300, resetsAt: 4_000_001_000 },
+              secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: 4_000_005_000 }
+            }
+          }
+        }
+      }) + '\n');
+    }
+  }
+}
+`);
+
+  const spawner = createFixtureSpawner(fixture);
+  let spawnCount = 0;
+  const spawnCommand = (...args) => {
+    spawnCount += 1;
+    return spawner.spawnCommand(...args);
+  };
+  const direct = await withTimeout(fetchAccountRateLimits({
+    command: 'codex', home: alphaHome, spawnCommand
+  }));
+  assert.equal(direct.codex_5h.remaining_percent, 85);
+  assert.equal(direct.codex_weekly.remaining_percent, 60);
+
+  let clock = 1_700_000_000_000;
+  const warnings = [];
+  const adapter = createCodexAdapter({ command: 'codex', spawnCommand });
+  const accounts = { alpha: { home: alphaHome }, beta: { home: betaHome } };
+  const pools = await withTimeout(adapter.quotaProvider.readServerUsageAsync({
+    config: { agents: { codex: { accounts } } },
+    accounts, homeDir: root, ttlMs: 1000, now: () => clock,
+    warn: entry => warnings.push(entry)
+  }));
+  assert.equal(pools['codex/alpha/codex_5h'].remaining_percent, 85);
+  assert.equal(pools['codex/alpha/codex_weekly'].remaining_percent, 60);
+  assert.equal(pools['codex/beta/codex_5h'], undefined);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].account, 'beta');
+  assert.equal(warnings[0].source, 'codex-rpc');
+
+  const alphaUsage = readAccountUsage({ alias: 'alpha', home: alphaHome, serverPools: pools, now: clock });
+  assert.equal(alphaUsage.source, 'codex-rpc');
+  assert.equal(alphaUsage.fiveHourRemaining, 85);
+  assert.equal(alphaUsage.weeklyRemaining, 60);
+
+  const betaWarnings = [];
+  const betaUsage = readAccountUsage({ alias: 'beta', home: betaHome, serverPools: pools, now: clock, warnings: betaWarnings });
+  assert.equal(betaUsage.source, 'rollout');
+  assert.equal(betaUsage.fiveHourRemaining, 70);
+  assert.equal(betaUsage.weeklyRemaining, 45);
+  assert.equal(betaWarnings[0].source, 'rollout');
+
+  const unstartedUsage = readAccountUsage({
+    alias: 'fresh', home: alphaHome, now: clock,
+    serverPools: { 'codex/fresh/codex_5h': unstarted.codex_5h, 'codex/fresh/codex_weekly': unstarted.codex_weekly }
+  });
+  assert.equal(unstartedUsage.source, 'codex-rpc');
+  assert.equal(unstartedUsage.fiveHourRemaining, 100);
+  assert.equal(unstartedUsage.fiveHourReset, null);
+
+  const spawnCountBeforeCacheHit = spawnCount;
+  clock += 500;
+  const cachedPools = await withTimeout(adapter.quotaProvider.readServerUsageAsync({
+    config: { agents: { codex: { accounts } } },
+    accounts, homeDir: root, ttlMs: 1000, now: () => clock
+  }));
+  assert.deepEqual(cachedPools, pools);
+  assert.equal(spawnCount, spawnCountBeforeCacheHit);
 });
 
 test('Claude and Agy stream-json parsers expose session, progress, tool and final output data', () => {

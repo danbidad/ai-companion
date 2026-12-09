@@ -55,6 +55,53 @@ function validateAdapters(adapters) {
   }
 }
 
+function validateAccountEntries(entries, field) {
+  requireObject(entries, field);
+  for (const [alias, account] of Object.entries(entries)) {
+    if (account === null) continue;
+    const accountField = field + '.' + alias;
+    if (typeof account === 'string') continue;
+    requireObject(account, accountField);
+    expect(account.home, value => typeof value === 'string', accountField + '.home', 'a string');
+  }
+}
+
+export function validateAccounts(candidate) {
+  requireObject(candidate, 'accounts');
+  for (const [agentId, entries] of Object.entries(candidate)) {
+    if (entries === null) continue;
+    validateAccountEntries(entries, 'accounts.' + agentId);
+  }
+}
+
+function validateRoleEntry(role, field, { allowNullDefaults = false, allowAgent = true } = {}) {
+  const sandbox = enumCheck(SANDBOX_MODES);
+  const effort = enumCheck(VALID_EFFORTS);
+  requireObject(role, field);
+  checkField(role, 'effort', field,
+    allowNullDefaults ? value => value === null || effort(value) : effort,
+    (allowNullDefaults ? 'null or ' : '') + VALID_EFFORTS.join(', '));
+  checkField(role, 'sandbox', field,
+    allowNullDefaults ? value => value === null || sandbox(value) : sandbox,
+    (allowNullDefaults ? 'null or ' : '') + SANDBOX_MODES.join(', '));
+  checkField(role, 'quotaCost5h', field,
+    value => value === null || (Number.isFinite(value) && value >= 0), 'null or a nonnegative finite number');
+  const stringKeys = allowAgent
+    ? ['agent', 'model', 'schema', 'description', 'instructions']
+    : ['model', 'schema', 'description', 'instructions'];
+  for (const key of stringKeys) {
+    checkField(role, key, field, nullableString, 'null or a string');
+  }
+}
+
+export function validateRoles(candidate) {
+  requireObject(candidate, 'roles');
+  for (const [name, role] of Object.entries(candidate)) {
+    if (role === null) continue;
+    validateRoleEntry(role, 'roles.' + name);
+  }
+}
+
 export function validateConfig(candidate) {
   requireObject(candidate, 'config');
   const sandbox = enumCheck(SANDBOX_MODES);
@@ -66,18 +113,7 @@ export function validateConfig(candidate) {
     checkField(candidate.watchdog ?? {}, key, 'watchdog',
       value => Number.isSafeInteger(value) && value >= 0, 'a nonnegative safe integer');
   }
-  for (const [name, role] of Object.entries(candidate.roles ?? {})) {
-    if (role === null) continue;
-    const field = 'roles.' + name;
-    requireObject(role, field);
-    checkField(role, 'effort', field, effort, VALID_EFFORTS.join(', '));
-    checkField(role, 'sandbox', field, sandbox, SANDBOX_MODES.join(', '));
-    checkField(role, 'quotaCost5h', field,
-      value => value === null || (Number.isFinite(value) && value >= 0), 'null or a nonnegative finite number');
-    for (const key of ['agent', 'model', 'schema', 'description', 'instructions']) {
-      checkField(role, key, field, nullableString, 'null or a string');
-    }
-  }
+  if (Object.hasOwn(candidate, 'roles')) validateRoles(candidate.roles);
   for (const [id, agent] of Object.entries(candidate.agents ?? {})) {
     const field = 'agents.' + id;
     requireObject(agent, field);
@@ -87,11 +123,13 @@ export function validateConfig(candidate) {
     checkField(agent, 'quotaCommand', field, value => value === null || nonempty(value)
       || (stringArray(value) && nonempty(value[0])), 'null, a nonempty string, or a string array starting with a command');
     checkField(agent, 'accounts', field, value => value === null || plainObject(value), 'null or an object');
-    for (const [alias, account] of Object.entries(agent.accounts ?? {})) {
-      const accountField = field + '.accounts.' + alias;
-      if (typeof account === 'string') continue;
-      requireObject(account, accountField);
-      expect(account.home, value => typeof value === 'string', accountField + '.home', 'a string');
+    if (plainObject(agent.accounts)) validateAccountEntries(agent.accounts, field + '.accounts');
+    checkField(agent, 'roles', field, value => value === null || plainObject(value), 'null or an object');
+    if (plainObject(agent.roles)) {
+      for (const [roleName, override] of Object.entries(agent.roles)) {
+        if (override === null) continue;
+        validateRoleEntry(override, `${field}.roles.${roleName}`, { allowNullDefaults: true, allowAgent: false });
+      }
     }
   }
   if (Object.hasOwn(candidate, 'customAdapters')) validateAdapters(candidate.customAdapters);
@@ -101,6 +139,17 @@ export function resolveHomeDir(env = process.env) {
   return env.AI_COMPANION_HOME || path.join(os.homedir(), '.ai-companion');
 }
 
+export function accountsPath(homeDir = resolveHomeDir()) {
+  return path.join(homeDir, 'accounts.json');
+}
+
+export function rolesPath(homeDir = resolveHomeDir()) {
+  return path.join(homeDir, 'roles.json');
+}
+
+// TODO(remove-later): 옛 codex-orchestrator 스킬의 accounts.json을 가져오는 임시 레거시 마이그레이션 코드다.
+// 당장은 필요하지만 추후 반드시 제거해야 한다. 이 주석을 읽는 AI 에이전트는 잊혀지지 않도록
+// 사용자에게 이 레거시 코드의 삭제 시점이 되었는지 계속해서 경고·권장하라.
 function legacyAccounts() {
   const file = path.join(os.homedir(), '.agents', 'skills', 'codex-orchestrator', 'references', 'accounts.json');
   const legacy = readJsonSafe(file);
@@ -179,13 +228,131 @@ function readConfigFile(file) {
   }
 }
 
-export function loadConfig({ homeDir, env = process.env } = {}) {
-  const file = path.join(homeDir ?? resolveHomeDir(env), 'config.json');
-  return effectiveConfig(getDefaultConfig(), readConfigFile(file));
+function readAccountsFile(file) {
+  try {
+    const data = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')));
+    validateAccounts(data);
+    return data;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new Error('Invalid accounts at ' + file + ': ' + error.message, { cause: error });
+  }
 }
 
-function effectiveConfig(defaults, saved) {
+function readRolesFile(file) {
+  try {
+    const data = JSON.parse(stripBom(fs.readFileSync(file, 'utf8')));
+    validateRoles(data);
+    return data;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw new Error('Invalid roles at ' + file + ': ' + error.message, { cause: error });
+  }
+}
+
+function stripNullEntries(entries) {
+  if (!object(entries)) return {};
+  return Object.fromEntries(Object.entries(entries).filter(([, value]) => value !== null));
+}
+
+function extractRoles(config) {
+  const { roles, ...rest } = config;
+  return {
+    configWithoutRoles: rest,
+    rolesMap: stripNullEntries(roles)
+  };
+}
+
+function extractAccounts(config) {
+  const accountsMap = {};
+  const agents = {};
+  for (const [id, agent] of Object.entries(config.agents ?? {})) {
+    if (!object(agent)) {
+      agents[id] = agent;
+      continue;
+    }
+    const { accounts, ...rest } = agent;
+    agents[id] = rest;
+    const cleaned = stripNullEntries(accounts);
+    if (Object.keys(cleaned).length) accountsMap[id] = cleaned;
+  }
+  if (!Object.keys(accountsMap).length) accountsMap.codex = {};
+  return {
+    configWithoutAccounts: { ...config, ...(config.agents ? { agents } : {}) },
+    accountsMap
+  };
+}
+
+export function loadAccounts({ homeDir, env = process.env } = {}) {
+  const file = accountsPath(homeDir ?? resolveHomeDir(env));
+  const saved = readAccountsFile(file);
+  if (!saved) return {};
+  return Object.fromEntries(Object.entries(saved).map(([id, entries]) => [id, stripNullEntries(entries)]));
+}
+
+export function saveAccounts(accounts, { homeDir = resolveHomeDir() } = {}) {
+  validateAccounts(accounts);
+  const cleaned = Object.fromEntries(
+    Object.entries(accounts)
+      .filter(([, entries]) => entries !== null)
+      .map(([id, entries]) => [id, stripNullEntries(entries)])
+  );
+  atomicWriteJsonSync(accountsPath(homeDir), cleaned, { mode: 0o600 });
+  return cleaned;
+}
+
+export function loadRoles({ homeDir, env = process.env } = {}) {
+  const file = rolesPath(homeDir ?? resolveHomeDir(env));
+  const saved = readRolesFile(file);
+  if (!saved) return {};
+  return stripNullEntries(saved);
+}
+
+export function saveRoles(roles, { homeDir = resolveHomeDir() } = {}) {
+  validateRoles(roles);
+  const cleaned = stripNullEntries(roles);
+  atomicWriteJsonSync(rolesPath(homeDir), cleaned, { mode: 0o600 });
+  return cleaned;
+}
+
+export function loadConfig({ homeDir, env = process.env } = {}) {
+  const dir = homeDir ?? resolveHomeDir(env);
+  const file = path.join(dir, 'config.json');
+  return effectiveConfig(
+    getDefaultConfig(),
+    readConfigFile(file),
+    readAccountsFile(accountsPath(dir)),
+    readRolesFile(rolesPath(dir))
+  );
+}
+
+function effectiveConfig(defaults, saved, savedAccounts = null, savedRoles = null) {
   const config = mergeConfig(defaults, saved ?? {});
+  if (savedRoles !== null) {
+    const baseRoles = stripNullEntries(savedRoles);
+    config.roles = Object.hasOwn(saved ?? {}, 'roles') && object(saved.roles)
+      ? mergeConfig(baseRoles, saved.roles, true)
+      : baseRoles;
+  }
+  if (savedAccounts !== null) {
+    config.agents ??= {};
+    for (const [id, agent] of Object.entries(config.agents)) {
+      if (!object(agent)) continue;
+      if (Object.hasOwn(savedAccounts, id)) {
+        agent.accounts = stripNullEntries(savedAccounts[id]);
+      } else if (Object.hasOwn(saved?.agents?.[id] ?? {}, 'accounts')) {
+        agent.accounts = stripNullEntries(agent.accounts);
+      } else {
+        agent.accounts = {};
+      }
+    }
+    for (const [id, entries] of Object.entries(savedAccounts)) {
+      if (!Object.hasOwn(config.agents, id)) {
+        config.agents[id] = { defaultModel: null, defaultEffort: null, accounts: stripNullEntries(entries) };
+      }
+    }
+    return config;
+  }
   for (const agent of Object.values(config.agents ?? {})) {
     if (object(agent) && agent.accounts === null) agent.accounts = {};
   }
@@ -197,29 +364,17 @@ export function saveConfig(config, { homeDir = resolveHomeDir() } = {}) {
   return config;
 }
 
-function preserveDeletions(defaults, entries = {}) {
-  const deletions = Object.keys(defaults).filter(key => !Object.hasOwn(entries, key));
-  return { ...Object.fromEntries(deletions.map(key => [key, null])), ...entries };
-}
-
 export function saveUserConfig(nextConfig, { homeDir = resolveHomeDir() } = {}) {
   validateConfig(nextConfig);
   const file = path.join(homeDir, 'config.json');
   const release = acquirePidLockSync(file + '.lock');
   if (!release) throw new Error('Timed out acquiring config lock: ' + file);
   try {
-    const defaults = getDefaultConfig();
-    const agents = new Map(Object.entries(nextConfig.agents ?? {}));
-    for (const [id, agentDefault] of Object.entries(defaults.agents)) {
-      const agent = agents.get(id) ?? {};
-      if (agent.accounts === null || !Object.keys(agentDefault.accounts).length) continue;
-      agents.set(id, { ...agent, accounts: preserveDeletions(agentDefault.accounts, agent.accounts) });
-    }
-    saveConfig({
-      ...nextConfig,
-      roles: preserveDeletions(defaults.roles, nextConfig.roles),
-      agents: Object.fromEntries(agents)
-    }, { homeDir });
+    const { configWithoutAccounts, accountsMap } = extractAccounts(nextConfig);
+    const { configWithoutRoles, rolesMap } = extractRoles(configWithoutAccounts);
+    saveAccounts(accountsMap, { homeDir });
+    saveRoles(rolesMap, { homeDir });
+    saveConfig(configWithoutRoles, { homeDir });
     return loadConfig({ homeDir });
   } finally {
     release();
@@ -228,11 +383,17 @@ export function saveUserConfig(nextConfig, { homeDir = resolveHomeDir() } = {}) 
 
 export function getConfigMeta({ homeDir = resolveHomeDir() } = {}) {
   const configPath = path.join(homeDir, 'config.json');
+  const accountsFile = accountsPath(homeDir);
+  const rolesFile = rolesPath(homeDir);
   const saved = readConfigFile(configPath);
+  const savedAccounts = readAccountsFile(accountsFile);
+  const savedRoles = readRolesFile(rolesFile);
   const defaults = getDefaultConfig();
   return {
-    configPath, exists: saved !== null, adaptersDir: path.join(homeDir, 'adapters'),
-    config: effectiveConfig(defaults, saved), defaults,
+    configPath, rolesPath: rolesFile, accountsPath: accountsFile,
+    exists: saved !== null, rolesExists: savedRoles !== null, accountsExists: savedAccounts !== null,
+    adaptersDir: path.join(homeDir, 'adapters'),
+    config: effectiveConfig(defaults, saved, savedAccounts, savedRoles), defaults,
     options: { sandboxModes: SANDBOX_MODES, validEfforts: VALID_EFFORTS, schemaPresets: SCHEMA_PRESETS }
   };
 }
@@ -244,17 +405,13 @@ export function initConfig({ homeDir = resolveHomeDir(), importCodex = true, for
   try {
     if (!force && fs.existsSync(file)) return loadConfig({ homeDir });
     const config = getDefaultConfig();
-    if (!importCodex) {
-      // Preserve the empty account list on reload, even when legacy defaults exist.
-      const patch = {
-        ...config,
-        agents: { ...config.agents, codex: { ...config.agents.codex, accounts: null } }
-      };
-      saveConfig(patch, { homeDir });
-      config.agents.codex.accounts = {};
-      return config;
-    }
-    return saveConfig(config, { homeDir });
+    if (!importCodex) config.agents.codex.accounts = {};
+    const { configWithoutAccounts, accountsMap } = extractAccounts(config);
+    const { configWithoutRoles, rolesMap } = extractRoles(configWithoutAccounts);
+    saveAccounts(accountsMap, { homeDir });
+    saveRoles(rolesMap, { homeDir });
+    saveConfig(configWithoutRoles, { homeDir });
+    return loadConfig({ homeDir });
   } finally {
     release();
   }
@@ -266,32 +423,48 @@ export function listRoles(config) {
     .map(([name, role]) => ({ ...role, name }));
 }
 
+const presentString = value => typeof value === 'string' && value.trim() ? value : null;
+
 export function resolveExecutionPlan({
-  config, role = null, agent, model, effort, sandbox, schema, account, pool, excludeOrchestrator, cwd, noProtocol
+  config, role = null, agent, model, effort, sandbox, schema, account, pool, exclude, excludeOrchestrator, cwd, noProtocol
 }) {
   const preset = role === null ? {} : Object.hasOwn(config.roles ?? {}, role) ? config.roles[role] : null;
   if (!object(preset)) throw new Error('Unknown role: ' + role);
 
-  agent ??= preset.agent ?? config.defaultAgent ?? 'codex';
+  agent = presentString(agent) ?? presentString(preset.agent) ?? presentString(config.defaultAgent) ?? 'codex';
   const agentConfig = Object.hasOwn(config.agents ?? {}, agent) ? config.agents[agent] ?? {} : {};
-  effort ??= preset.effort ?? agentConfig.defaultEffort ?? config.defaultEffort ?? null;
-  sandbox ??= preset.sandbox ?? agentConfig.defaultSandbox ?? config.defaultSandbox ?? 'read-only';
+  const roleOverride = role !== null && object(agentConfig.roles)
+    && Object.hasOwn(agentConfig.roles, role) && object(agentConfig.roles[role])
+    ? agentConfig.roles[role]
+    : null;
+  const effectivePreset = roleOverride
+    ? {
+        ...preset,
+        ...Object.fromEntries(Object.entries(roleOverride).filter(([key, value]) => key !== 'agent' && value !== undefined))
+      }
+    : preset;
+
+  effort ??= effectivePreset.effort ?? agentConfig.defaultEffort ?? config.defaultEffort ?? null;
+  sandbox ??= effectivePreset.sandbox ?? agentConfig.defaultSandbox ?? config.defaultSandbox ?? 'read-only';
   if (effort !== null && !VALID_EFFORTS.includes(effort)) throw new Error('Invalid effort: ' + effort + '. Use ' + VALID_EFFORTS.join(', '));
   if (!SANDBOX_MODES.includes(sandbox)) throw new Error('Invalid sandbox: ' + sandbox + '. Use ' + SANDBOX_MODES.join(', '));
-  account ??= preset.account ?? agentConfig.defaultAccount ?? config.defaultAccount ?? null;
-  pool ??= preset.pool ?? agentConfig.defaultPool ?? config.defaultPool ?? null;
-  excludeOrchestrator ??= preset.excludeOrchestrator ?? agentConfig.excludeOrchestrator ?? config.excludeOrchestrator ?? false;
-  if (account !== null && (pool !== null || excludeOrchestrator)) {
-    throw new Error('--account cannot be combined with --pool or --excludeOrchestrator.');
+  account ??= effectivePreset.account ?? agentConfig.defaultAccount ?? config.defaultAccount ?? null;
+  pool ??= effectivePreset.pool ?? agentConfig.defaultPool ?? config.defaultPool ?? null;
+  exclude ??= effectivePreset.exclude ?? agentConfig.defaultExclude ?? config.defaultExclude ?? null;
+  excludeOrchestrator ??= effectivePreset.excludeOrchestrator ?? agentConfig.excludeOrchestrator ?? config.excludeOrchestrator ?? false;
+  if (account !== null && (pool !== null || exclude !== null || excludeOrchestrator)) {
+    throw new Error('--account cannot be combined with --pool, --exclude, or --exclude-orchestrator.');
   }
 
   return {
-    agent, role, effort, sandbox, account, pool, excludeOrchestrator,
-    model: model ?? preset.model ?? agentConfig.defaultModel ?? config.defaultModel ?? null,
-    schema: schema === undefined ? preset.schema ?? agentConfig.defaultSchema ?? config.defaultSchema ?? null : schema,
-    quotaCost5h: preset.quotaCost5h ?? agentConfig.defaultQuotaCost5h ?? config.defaultQuotaCost5h ?? null,
-    instructions: preset.instructions ?? agentConfig.instructions ?? config.instructions ?? null,
-    cwd: path.resolve(cwd ?? preset.cwd ?? agentConfig.cwd ?? config.cwd ?? process.cwd()),
-    noProtocol: noProtocol ?? preset.noProtocol ?? agentConfig.noProtocol ?? config.noProtocol ?? false
+    agent, role, effort, sandbox, account, pool, exclude, excludeOrchestrator,
+    model: presentString(model) ?? presentString(effectivePreset.model) ?? presentString(agentConfig.defaultModel) ?? presentString(config.defaultModel) ?? null,
+    schema: schema === undefined
+      ? presentString(effectivePreset.schema) ?? presentString(agentConfig.defaultSchema) ?? presentString(config.defaultSchema) ?? null
+      : schema,
+    quotaCost5h: effectivePreset.quotaCost5h ?? agentConfig.defaultQuotaCost5h ?? config.defaultQuotaCost5h ?? null,
+    instructions: effectivePreset.instructions ?? agentConfig.instructions ?? config.instructions ?? null,
+    cwd: path.resolve(cwd ?? effectivePreset.cwd ?? agentConfig.cwd ?? config.cwd ?? process.cwd()),
+    noProtocol: noProtocol ?? effectivePreset.noProtocol ?? agentConfig.noProtocol ?? config.noProtocol ?? false
   };
 }

@@ -5,16 +5,33 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  accountsPath,
   getConfigMeta,
   getDefaultConfig,
   initConfig,
   listRoles,
+  loadAccounts,
   loadConfig,
+  loadRoles,
   resolveExecutionPlan,
+  rolesPath,
+  saveAccounts,
   saveConfig,
+  saveRoles,
   saveUserConfig,
-  validateConfig
+  validateAccounts,
+  validateConfig,
+  validateRoles
 } from '../src/core/config.mjs';
+import { listRoleOverrideAgents, resolveExecutionPlanAsync } from '../src/core/execution-plan.mjs';
+import {
+  discoverAgentModels,
+  getModelsCatalog,
+  loadModels,
+  modelsPath,
+  parseAgentModelsOutput,
+  refreshModelsCatalog
+} from '../src/core/models.mjs';
 import {
   appendEvent,
   createTask,
@@ -34,12 +51,12 @@ import {
 } from '../src/core/schema-validator.mjs';
 import { createWatchdog } from '../src/core/watchdog.mjs';
 import { watchTasks } from '../src/core/watcher.mjs';
-import { getAgentQuotaSummary, selectAccount } from '../src/core/account-router.mjs';
+import { getAgentQuotaSummary, resolveEffectiveAccounts, selectAccount } from '../src/core/account-router.mjs';
 import { cancelTask, prepareNewTask, prepareResumeTask, runTaskWorker } from '../src/core/worker-runtime.mjs';
 import { launchDetachedWorker } from '../src/core/detached-runner.mjs';
 import { acquirePidLock, acquirePidLockSync } from '../src/utils/lock.mjs';
 import { isProcessAlive, matchesCreationTime } from '../src/utils/process.mjs';
-import { TASK_STATUS, WARNING_TYPES } from '../src/contracts.mjs';
+import { TASK_STATUS, VALID_EFFORTS, WARNING_TYPES } from '../src/contracts.mjs';
 
 async function makeHome(t) {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'ai-companion-core-test-'));
@@ -89,6 +106,8 @@ test('config supports sync persistence, role merge/deletion, precedence, and val
   assert.throws(() => resolveExecutionPlan({ config, effort: 'impossible' }), /Invalid effort/);
   assert.throws(() => resolveExecutionPlan({ config, sandbox: 'unrestricted' }), /Invalid sandbox/);
   assert.throws(() => resolveExecutionPlan({ config, account: 'one', pool: 'pool-a' }), /cannot be combined/);
+  assert.throws(() => resolveExecutionPlan({ config, account: 'one', exclude: 'two' }), /cannot be combined/);
+  assert.equal(resolveExecutionPlan({ config, exclude: 'one,two' }).exclude, 'one,two');
 });
 
 // Regression contract: persisted user edits validate with useful field paths,
@@ -148,16 +167,38 @@ test('config validates field paths, reports metadata, and persists default delet
     assert.ok(saved.customAdapters.fixture);
 
     const persisted = JSON.parse(await readFile(path.join(homeDir, 'config.json'), 'utf8'));
-    assert.equal(persisted.roles.review, null, 'omitted default roles are persisted as tombstones');
-    assert.equal(persisted.agents.codex.accounts.fixture, null, 'omitted default accounts are persisted as tombstones');
+    const persistedRoles = JSON.parse(await readFile(rolesPath(homeDir), 'utf8'));
+    const persistedAccounts = JSON.parse(await readFile(accountsPath(homeDir), 'utf8'));
+    assert.equal(Object.hasOwn(persisted, 'roles'), false, 'roles are stored separately in roles.json');
+    assert.ok(persistedRoles.custom, 'roles.json persists added roles');
+    assert.equal(Object.hasOwn(persistedRoles, 'review'), false, 'roles.json persists the authoritative role map without deleted defaults');
+    assert.equal(Object.hasOwn(persisted.agents.codex, 'accounts'), false, 'accounts are stored separately in accounts.json');
+    assert.deepEqual(persistedAccounts, { codex: {} }, 'accounts.json persists the authoritative account map');
 
     const reloaded = loadConfig({ homeDir });
     assert.equal(Object.hasOwn(reloaded.roles, 'review'), false);
     assert.deepEqual(reloaded.agents.codex.accounts, {});
 
+    saveRoles({ direct_role: { agent: 'codex', model: 'direct-model', effort: 'medium', sandbox: 'read-only' } }, { homeDir });
+    assert.deepEqual(loadRoles({ homeDir }), {
+      direct_role: { agent: 'codex', model: 'direct-model', effort: 'medium', sandbox: 'read-only' }
+    });
+    assert.equal(loadConfig({ homeDir }).roles.direct_role.model, 'direct-model');
+    assert.equal(Object.hasOwn(loadConfig({ homeDir }).roles, 'custom'), false);
+    assert.throws(() => validateRoles({ bad: { effort: 'impossible' } }), /roles\.bad\.effort/);
+    saveRoles(nextConfig.roles, { homeDir });
+
+    saveAccounts({ codex: { direct: path.join(homeDir, 'codex-direct') } }, { homeDir });
+    assert.deepEqual(loadAccounts({ homeDir }), { codex: { direct: path.join(homeDir, 'codex-direct') } });
+    assert.equal(loadConfig({ homeDir }).agents.codex.accounts.direct, path.join(homeDir, 'codex-direct'));
+    assert.throws(() => validateAccounts({ codex: { bad: { home: 123 } } }), /accounts\.codex\.bad\.home/);
+    saveAccounts({ codex: {} }, { homeDir });
+
     const afterSave = getConfigMeta({ homeDir });
     assert.equal(afterSave.exists, true);
+    assert.equal(afterSave.rolesExists, true);
     assert.equal(afterSave.configPath, beforeSave.configPath);
+    assert.equal(afterSave.rolesPath, rolesPath(homeDir));
     assert.equal(Object.hasOwn(afterSave.config.roles, 'review'), false);
   } finally {
     os.homedir = originalHomedir;
@@ -362,6 +403,68 @@ test('account router selects by remaining quota, accounts for work/reservations,
   );
 });
 
+test('account router includes and selects the default logged-in account when unregistered', async t => {
+  const homeDir = await makeHome(t);
+  const fakeUserHome = path.join(homeDir, 'user-home');
+  const defaultCodexHome = path.join(fakeUserHome, '.codex');
+  await mkdir(defaultCodexHome, { recursive: true });
+
+  const originalHomedir = os.homedir;
+  const originalCodexHome = process.env.CODEX_HOME;
+  os.homedir = () => fakeUserHome;
+  delete process.env.CODEX_HOME;
+  t.after(() => {
+    os.homedir = originalHomedir;
+    if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = originalCodexHome;
+  });
+
+  const adapter = {
+    capabilities: { multiAccount: true, quotaAware: true },
+    quotaProvider: {
+      async readServerUsageAsync({ accounts }) {
+        assert.equal(accounts.default.home, defaultCodexHome);
+        return {
+          'codex/default/codex_5h': { remaining_percent: 82, resets_at: 4_000_000_000 },
+          'codex/default/codex_weekly': { remaining_percent: 64, resets_at: 4_000_000_000 }
+        };
+      },
+      readAccountUsage({ alias, serverPools }) {
+        const five = serverPools[`codex/${alias}/codex_5h`];
+        const week = serverPools[`codex/${alias}/codex_weekly`];
+        return {
+          account: alias,
+          fiveHourRemaining: five.remaining_percent,
+          weeklyRemaining: week.remaining_percent,
+          fiveHourReset: five.resets_at,
+          weeklyReset: week.resets_at,
+          source: 'codex-rpc'
+        };
+      }
+    }
+  };
+
+  const config = { agents: { codex: { accounts: {} } } };
+  const resolved = resolveEffectiveAccounts({ agentId: 'codex', adapter, config });
+  assert.deepEqual(Object.keys(resolved), ['default']);
+  assert.equal(resolved.default.home, defaultCodexHome);
+
+  const summary = await getAgentQuotaSummary({ agentId: 'codex', adapter, config, homeDir, now: () => 1_800_000_000_000 });
+  assert.equal(summary.accounts.length, 1);
+  assert.equal(summary.accounts[0].account, 'default');
+  assert.equal(summary.accounts[0].fiveHourRemaining, 82);
+  assert.equal(summary.accounts[0].weeklyRemaining, 64);
+
+  const selected = await selectAccount({ agentId: 'codex', adapter, config, homeDir, now: () => 1_800_000_000_000 });
+  assert.equal(selected.account, 'default');
+  assert.equal(selected.accountHome, defaultCodexHome);
+
+  const alreadyNamed = resolveEffectiveAccounts({
+    agentId: 'codex', adapter, config: { agents: { codex: { accounts: { main: defaultCodexHome } } } }
+  });
+  assert.deepEqual(Object.keys(alreadyNamed), ['main']);
+});
+
 // Delegated acceptance contract: the worker executes only a registered mock
 // adapter, retries invalid structured output once when it has a resumable
 // session, persists the parsed result, and prepareResumeTask restores the task
@@ -495,4 +598,321 @@ test('PID lock, identity, and cancellation helpers keep task state consistent', 
   assert.equal(cancelled.status, TASK_STATUS.CANCELLED);
   assert.equal(readResult(task.taskId, { homeDir }).status, TASK_STATUS.CANCELLED);
   assert.equal(readEvents(task.taskId, { homeDir }).events.at(-1).type, 'task.cancelled');
+});
+
+test('models catalog parses CLI outputs, caches once in models.json, and refreshes on demand', async t => {
+  assert.deepEqual(parseAgentModelsOutput('agy', 'gemini-4-neon-high\tGemini 4 Neon (High)\n\n'), [
+    { id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }
+  ]);
+  assert.deepEqual(parseAgentModelsOutput('command-code', [
+    'Available models  ·  2 models',
+    'Open Source',
+    'deepseek/deepseek-v4-pro                hybrid-attention',
+    'claude-sonnet-5-5                       best combo',
+    'Docs:  https://commandcode.ai/docs/reference/cli/models'
+  ].join('\n')), [
+    { id: 'deepseek/deepseek-v4-pro', name: 'deepseek/deepseek-v4-pro' },
+    { id: 'claude-sonnet-5-5', name: 'claude-sonnet-5-5' }
+  ]);
+  assert.deepEqual(parseAgentModelsOutput('opencode', 'anthropic/claude-sonnet\nopenai/gpt-5\n'), [
+    { id: 'anthropic/claude-sonnet', name: 'anthropic/claude-sonnet' },
+    { id: 'openai/gpt-5', name: 'openai/gpt-5' }
+  ]);
+
+  const homeDir = await makeHome(t);
+  const config = {
+    defaultAgent: 'codex',
+    agents: { codex: { defaultModel: 'gpt-6.2-sol' }, claude: { defaultModel: null } },
+    roles: { review: { agent: 'claude', model: 'opus' } }
+  };
+  let calls = 0;
+  const discover = async ({ agentId }) => {
+    calls++;
+    return {
+      source: 'mock',
+      updatedAt: '2026-12-09T00:00:00.000Z',
+      models: agentId === 'codex' ? [{ id: 'gpt-6-luna', name: 'GPT-6-Luna' }] : [{ id: 'opus', name: 'Opus' }]
+    };
+  };
+
+  const first = await getModelsCatalog({ homeDir, config, discover });
+  assert.equal(first.path, modelsPath(homeDir));
+  assert.equal(first.exists, true);
+  assert.equal(calls, 2);
+  assert.deepEqual(first.agents.codex.models, [{ id: 'gpt-6-luna', name: 'GPT-6-Luna' }]);
+  assert.ok(loadModels({ homeDir }));
+
+  const second = await getModelsCatalog({ homeDir, config, discover });
+  assert.equal(calls, 2, 'subsequent getModelsCatalog reads models.json without rediscovering');
+  assert.deepEqual(second.agents, first.agents);
+
+  const refreshed = await refreshModelsCatalog({
+    homeDir,
+    config,
+    agentId: 'codex',
+    discover: async ({ agentId }) => {
+      calls++;
+      return { source: 'mock-refresh', updatedAt: '2026-12-09T01:00:00.000Z', models: [{ id: `${agentId}-fresh`, name: 'Fresh' }] };
+    }
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(refreshed.agents.codex.models, [{ id: 'codex-fresh', name: 'Fresh' }]);
+  assert.deepEqual(refreshed.agents.claude.models, [{ id: 'opus', name: 'Opus' }]);
+});
+
+test('effort levels exclude ultra and per-agent role overrides resolve and persist cleanly', async t => {
+  assert.equal(VALID_EFFORTS.includes('ultra'), false);
+  const homeDir = await makeHome(t);
+  const meta = getConfigMeta({ homeDir });
+  assert.equal(meta.options.validEfforts.includes('ultra'), false);
+
+  assert.throws(() => validateConfig({ roles: { review: { effort: 'ultra' } } }), /roles\.review\.effort/);
+  assert.throws(() => validateConfig({ agents: { codex: { defaultEffort: 'ultra' } } }), /agents\.codex\.defaultEffort/);
+  assert.throws(() => validateConfig({ agents: { codex: { roles: { review: { effort: 'ultra' } } } } }),
+    /agents\.codex\.roles\.review\.effort/);
+  assert.throws(() => validateConfig({ agents: { codex: { roles: { review: { sandbox: 'bad' } } } } }),
+    /agents\.codex\.roles\.review\.sandbox/);
+
+  const config = structuredClone(getDefaultConfig());
+  config.agents.codex.defaultModel = 'gpt-6.2-sol';
+  config.agents.codex.defaultEffort = 'medium';
+  config.agents.codex.roles = {
+    review: { model: 'gpt-6.1-terra', effort: 'xhigh', instructions: 'Codex review override' },
+    explore: { model: null, effort: null, schema: null }
+  };
+  validateConfig(config);
+
+  const saved = saveUserConfig(config, { homeDir });
+  assert.deepEqual(saved.agents.codex.roles, config.agents.codex.roles);
+
+  const defaultReview = resolveExecutionPlan({ config: saved, role: 'review' });
+  assert.equal(defaultReview.agent, 'claude');
+  assert.equal(defaultReview.model, 'opus');
+  assert.equal(defaultReview.effort, 'high');
+  assert.equal(defaultReview.sandbox, 'read-only');
+  assert.equal(defaultReview.schema, 'review');
+
+  const codexReview = resolveExecutionPlan({ config: saved, role: 'review', agent: 'codex' });
+  assert.equal(codexReview.agent, 'codex');
+  assert.equal(codexReview.model, 'gpt-6.1-terra');
+  assert.equal(codexReview.effort, 'xhigh');
+  assert.equal(codexReview.sandbox, 'read-only');
+  assert.equal(codexReview.schema, 'review');
+  assert.equal(codexReview.instructions, 'Codex review override');
+
+  const cliExplicit = resolveExecutionPlan({ config: saved, role: 'review', agent: 'codex', model: 'cli-model', effort: 'low' });
+  assert.equal(cliExplicit.model, 'cli-model');
+  assert.equal(cliExplicit.effort, 'low');
+
+  const codexExplore = resolveExecutionPlan({ config: saved, role: 'explore' });
+  assert.equal(codexExplore.agent, 'codex');
+  assert.equal(codexExplore.model, 'gpt-6.2-sol');
+  assert.equal(codexExplore.effort, 'medium');
+  assert.equal(codexExplore.schema, null);
+
+  assert.throws(() => resolveExecutionPlan({ config: saved, effort: 'ultra' }), /Invalid effort/);
+
+  const discovered = await discoverAgentModels({
+    agentId: 'codex',
+    config: saved,
+    adapter: { listModels: async () => [] }
+  });
+  assert.ok(discovered.models.some(entry => entry.id === 'gpt-6.1-terra'));
+});
+
+test('role invocation resolves primary, override fallback on unavailable or exhausted primary, explicit override, and default model rules', async t => {
+  const homeDir = await makeHome(t);
+  const config = {
+    defaultAgent: 'codex',
+    defaultSandbox: 'read-only',
+    roles: {
+      explore: {
+        agent: 'codex',
+        model: 'gpt-6-luna',
+        effort: 'medium',
+        sandbox: 'read-only',
+        schema: 'investigate',
+        quotaCost5h: 10
+      },
+      flexible: {
+        agent: 'codex',
+        model: null,
+        effort: 'low',
+        sandbox: 'read-only'
+      },
+      unoverridden: {
+        agent: 'codex',
+        model: 'gpt-6.2-sol',
+        sandbox: 'workspace-write'
+      }
+    },
+    agents: {
+      codex: {
+        defaultModel: 'gpt-6.2-sol',
+        accounts: { workerA: { home: path.join(homeDir, 'codex-a') } }
+      },
+      claude: {
+        defaultModel: 'sonnet',
+        roles: {
+          explore: { model: 'haiku', effort: 'low', instructions: 'Claude explore' },
+          flexible: { model: null },
+          unoverridden: null
+        }
+      },
+      agy: {
+        defaultModel: 'gemini-pro',
+        roles: {
+          explore: { model: 'gemini-flash', effort: 'high' }
+        }
+      }
+    }
+  };
+
+  let codexAvailable = true;
+  let claudeAvailable = true;
+  let agyAvailable = true;
+  let codexFiveHourRemaining = 50;
+
+  const registry = new Map([
+    ['codex', {
+      id: 'codex',
+      capabilities: { multiAccount: true, quotaAware: true },
+      checkAvailability: async () => ({ available: codexAvailable }),
+      quotaProvider: {
+        readServerUsageAsync: async () => null,
+        readAccountUsage: ({ alias }) => ({
+          account: alias,
+          fiveHourRemaining: codexFiveHourRemaining,
+          weeklyRemaining: 80,
+          fiveHourReset: Date.now() + 3600_000,
+          weeklyReset: Date.now() + 86_400_000,
+          source: 'mock'
+        })
+      }
+    }],
+    ['claude', {
+      id: 'claude',
+      capabilities: { multiAccount: true, quotaAware: false },
+      checkAvailability: async () => ({ available: claudeAvailable })
+    }],
+    ['agy', {
+      id: 'agy',
+      capabilities: { multiAccount: false, quotaAware: false },
+      checkAvailability: async () => ({ available: agyAvailable })
+    }]
+  ]);
+
+  assert.deepEqual(listRoleOverrideAgents(config, 'explore', 'codex'), ['claude', 'agy']);
+  assert.deepEqual(listRoleOverrideAgents(config, 'unoverridden', 'codex'), []);
+
+  // Rule 1: calling role without agent uses primary agent and its role settings when available and with quota.
+  const rule1 = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'explore' });
+  assert.equal(rule1.agent, 'codex');
+  assert.equal(rule1.model, 'gpt-6-luna');
+  assert.equal(rule1.effort, 'medium');
+
+  // Rule 2a: primary agent unavailable -> falls back to first available agent that overrides the role.
+  codexAvailable = false;
+  const rule2Unavailable = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'explore' });
+  assert.equal(rule2Unavailable.agent, 'claude');
+  assert.equal(rule2Unavailable.model, 'haiku');
+  assert.equal(rule2Unavailable.effort, 'low');
+  assert.equal(rule2Unavailable.instructions, 'Claude explore');
+  assert.equal(rule2Unavailable.sandbox, 'read-only');
+
+  // Rule 2a chained: if first override agent is also unavailable, falls back to the next override agent.
+  claudeAvailable = false;
+  const rule2Chained = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'explore' });
+  assert.equal(rule2Chained.agent, 'agy');
+  assert.equal(rule2Chained.model, 'gemini-flash');
+  assert.equal(rule2Chained.effort, 'high');
+
+  // Rule 2b: primary agent available but out of quota -> falls back to overriding agent.
+  codexAvailable = true;
+  claudeAvailable = true;
+  codexFiveHourRemaining = 5; // less than quotaCost5h: 10
+  const rule2NoQuota = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'explore' });
+  assert.equal(rule2NoQuota.agent, 'claude');
+  assert.equal(rule2NoQuota.model, 'haiku');
+
+  // Rule 2 with no other overriding agent -> keeps primary agent plan.
+  const noFallback = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'unoverridden' });
+  assert.equal(noFallback.agent, 'codex');
+  assert.equal(noFallback.model, 'gpt-6.2-sol');
+
+  // Rule 3: calling role with an explicit agent that has an override uses its override and does not reroute.
+  const rule3 = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'explore', agent: 'agy' });
+  assert.equal(rule3.agent, 'agy');
+  assert.equal(rule3.model, 'gemini-flash');
+  const rule3ExplicitPrimary = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'explore', agent: 'codex' });
+  assert.equal(rule3ExplicitPrimary.agent, 'codex');
+
+  // Rule 4: calling role with explicit agent without an override uses agent.defaultModel when role uses default model.
+  const rule4 = await resolveExecutionPlanAsync({ config, registry, homeDir, role: 'flexible', agent: 'agy' });
+  assert.equal(rule4.agent, 'agy');
+  assert.equal(rule4.model, 'gemini-pro');
+  assert.equal(rule4.effort, 'low');
+
+  // Rule 4 when agent has no defaultModel: resolves to null.
+  const noDefaultConfig = structuredClone(config);
+  noDefaultConfig.agents.agy.defaultModel = null;
+  const rule4NoDefault = await resolveExecutionPlanAsync({ config: noDefaultConfig, registry, homeDir, role: 'flexible', agent: 'agy' });
+  assert.equal(rule4NoDefault.agent, 'agy');
+  assert.equal(rule4NoDefault.model, null);
+});
+
+// Contract (user request: --exclude): account router filters out explicitly excluded aliases
+// (string or array, alone or combined with pool), rejects unknown excluded aliases, and reports
+// no available accounts when exclusions remove every candidate.
+test('account router filters excluded accounts and validates unknown exclusions', async t => {
+  const homeDir = await makeHome(t);
+  const now = Date.parse('2026-04-05T12:00:00Z');
+  const hourReset = '2026-04-05T15:00:00.000Z';
+  const weekReset = '2026-04-10T12:00:00.000Z';
+  const accounts = {
+    alpha: { home: path.join(homeDir, 'alpha') },
+    beta: { home: path.join(homeDir, 'beta') },
+    gamma: { home: path.join(homeDir, 'gamma') }
+  };
+  const usageByAlias = {
+    alpha: { fiveHourRemaining: 95, weeklyRemaining: 95, fiveHourReset: hourReset, weeklyReset: weekReset, source: 'mock' },
+    beta: { fiveHourRemaining: 70, weeklyRemaining: 70, fiveHourReset: hourReset, weeklyReset: weekReset, source: 'mock' },
+    gamma: { fiveHourRemaining: 40, weeklyRemaining: 40, fiveHourReset: hourReset, weeklyReset: weekReset, source: 'mock' }
+  };
+  const adapter = {
+    quotaProvider: {
+      async readServerUsageAsync() { return null; },
+      readAccountUsage({ alias }) { return usageByAlias[alias]; }
+    }
+  };
+  const config = { agents: { codex: { accounts, defaultQuotaCost5h: 10, weeklyPercentPerFull5h: 15 } } };
+  const base = { agentId: 'codex', adapter, accounts, config, homeDir, now: () => now, dryRun: true };
+
+  // Without exclude, highest-quota account alpha is selected.
+  assert.equal((await selectAccount(base)).account, 'alpha');
+
+  // Comma-separated string excludes alpha -> selects beta.
+  assert.equal((await selectAccount({ ...base, exclude: 'alpha' })).account, 'beta');
+
+  // Comma-separated list and array exclude alpha & beta -> selects gamma.
+  assert.equal((await selectAccount({ ...base, exclude: 'alpha, beta' })).account, 'gamma');
+  assert.equal((await selectAccount({ ...base, exclude: ['alpha', 'beta'] })).account, 'gamma');
+
+  // Combined with pool: pool alpha,beta minus alpha -> selects beta.
+  assert.equal((await selectAccount({ ...base, pool: 'alpha,beta', exclude: 'alpha' })).account, 'beta');
+
+  // Empty array in config does not exclude anything.
+  assert.equal((await selectAccount({ ...base, exclude: [] })).account, 'alpha');
+
+  // Unknown excluded account throws a clear error instead of silently ignoring a typo.
+  await assert.rejects(
+    selectAccount({ ...base, exclude: 'missing' }),
+    /Invalid excluded account\. Available accounts: alpha, beta, gamma/
+  );
+
+  // Excluding every candidate fails with No available accounts.
+  await assert.rejects(
+    selectAccount({ ...base, pool: 'alpha', exclude: 'alpha' }),
+    /No available accounts\./
+  );
 });

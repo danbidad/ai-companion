@@ -1,36 +1,68 @@
 import { randomUUID } from 'node:crypto';
-import { APP_NAME, APP_VERSION, TASK_STATUS } from '../contracts.mjs';
+import { APP_NAME, APP_VERSION, SANDBOX_MODES, SCHEMA_PRESETS, TASK_STATUS, VALID_EFFORTS } from '../contracts.mjs';
 import { createServices, isTaskId, readOptional, recentEvents, resultForRun, taskIdOf } from '../monitor/data.mjs';
 
 const string = { type: 'string' };
 const boolean = { type: 'boolean' };
 const integer = { type: 'integer', minimum: 0 };
+const describe = (schema, description) => ({ ...schema, description });
 const tool = (name, description, properties = {}, required = []) => ({
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }
 });
-const resumeOptions = { model: string, effort: string, sandbox: string, schema: string };
+const resumeOptions = {
+  model: describe(string, 'Model name overriding the role and agent default.'),
+  effort: describe(string, `Reasoning effort: ${VALID_EFFORTS.join(', ')}.`),
+  sandbox: describe(string, `Sandbox mode: ${SANDBOX_MODES.join(', ')} (default: role value, else read-only).`),
+  schema: describe(string, `Structured JSON output preset (${SCHEMA_PRESETS.join(', ')}) or path to a JSON Schema file.`)
+};
 const tools = [
-  tool('run_task', 'Start a detached agent task.', {
-    prompt: string, role: string, agent: string, ...resumeOptions, cwd: string, account: string,
-    pool: string, excludeOrchestrator: boolean, noProtocol: boolean
+  tool('run_task', 'Start a detached agent task and return its taskId immediately. Follow up with wait_events and get_result.', {
+    prompt: describe(string, 'Task prompt sent to the worker agent.'),
+    role: describe(string, 'Role preset name from list_roles (supplies agent, model, effort, sandbox, schema, and instructions).'),
+    agent: describe(string, 'Agent adapter id from list_agents (e.g. codex, claude, agy, opencode, copilot, command-code).'),
+    ...resumeOptions,
+    cwd: describe(string, 'Working directory for the worker agent (defaults to server/role cwd).'),
+    account: describe(string, 'Exact account alias to use. Cannot be combined with pool, exclude, or excludeOrchestrator.'),
+    pool: describe(string, 'Comma-separated account aliases eligible for quota-aware routing (e.g. "worker-a,worker-b").'),
+    exclude: describe(string, 'Comma-separated account aliases to exclude from selection.'),
+    excludeOrchestrator: describe(boolean, 'Skip the orchestrator\'s own logged-in account when routing.'),
+    noProtocol: describe(boolean, 'Disable injection of the worker [진행 n/N] progress-reporting protocol.')
   }, ['prompt']),
-  tool('resume_task', 'Continue an existing task in a detached worker.',
-    { taskId: string, prompt: string, ...resumeOptions }, ['taskId', 'prompt']),
-  tool('wait_events', 'Wait for progress, alerts, silence, or completion across tasks.', {
-    taskIds: { type: 'array', items: string, minItems: 1 },
-    any: { ...boolean, default: true }, wakeOnAlert: { ...boolean, default: true },
-    silenceTimeoutSec: { ...integer, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000), default: 600 },
-    timeoutSec: { ...integer, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000), default: 0 }
+  tool('resume_task', 'Send a follow-up prompt to an existing task in a detached worker, reusing its native session when supported.', {
+    taskId: describe(string, 'Existing task ID to continue.'),
+    prompt: describe(string, 'Follow-up prompt for the next run.'),
+    ...resumeOptions
+  }, ['taskId', 'prompt']),
+  tool('wait_events', 'Block until watched tasks finish, report an initial/warning/silence alert, or time out. Cursors are saved per MCP session so re-calling continues cleanly.', {
+    taskIds: describe({ type: 'array', items: string, minItems: 1 }, 'One or more task IDs to watch.'),
+    any: describe({ ...boolean, default: true }, 'Return as soon as ANY task reaches a terminal state (default true). Set false to wait for all.'),
+    wakeOnAlert: describe({ ...boolean, default: true }, 'Also return status "alert" on initial progress report, warnings, or silence timeouts.'),
+    silenceTimeoutSec: describe({ ...integer, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000), default: 600 }, 'Seconds without events before raising a watch_silence alert (0 disables).'),
+    timeoutSec: describe({ ...integer, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000), default: 0 }, 'Max seconds to wait before returning status "timeout" (0 waits indefinitely).')
   }, ['taskIds']),
-  tool('list_tasks', 'List tasks matching the supplied filters.', {
-    status: { ...string, enum: Object.values(TASK_STATUS) }, agent: string, cwd: string, runningOnly: boolean, limit: integer
+  tool('list_tasks', 'List tasks matching optional filters, newest first.', {
+    status: describe({ ...string, enum: Object.values(TASK_STATUS) }, 'Filter by task status.'),
+    agent: describe(string, 'Filter by agent adapter id.'),
+    cwd: describe(string, 'Filter by working directory.'),
+    runningOnly: describe(boolean, 'When true, include only starting/running tasks.'),
+    limit: describe(integer, 'Maximum number of tasks to return.')
   }),
-  tool('get_task', 'Read task metadata and recent events.', { taskId: string, eventLimit: integer }, ['taskId']),
-  tool('get_result', 'Read the final task result.', { taskId: string }, ['taskId']),
-  tool('cancel_task', 'Request cancellation of a task.', { taskId: string, reason: string }, ['taskId']),
-  tool('list_roles', 'List configured roles and their descriptions.'),
-  tool('list_agents', 'List registered agents, capabilities, and availability.'),
-  tool('get_quota', 'Read account quota summaries.', { agent: string })
+  tool('get_task', 'Read task metadata and recent events.', {
+    taskId: describe(string, 'Task ID to inspect.'),
+    eventLimit: describe(integer, 'Maximum number of recent events to return (default 50).')
+  }, ['taskId']),
+  tool('get_result', 'Read the latest run result (rawOutput, structuredOutput, exitCode, errorMessage) for a task.', {
+    taskId: describe(string, 'Task ID whose result to read.')
+  }, ['taskId']),
+  tool('cancel_task', 'Request cancellation of an active task and stop its worker process.', {
+    taskId: describe(string, 'Task ID to cancel.'),
+    reason: describe(string, 'Optional cancellation reason recorded on the task.')
+  }, ['taskId']),
+  tool('list_roles', 'List configured role presets (agent, model, effort, sandbox, schema, description).'),
+  tool('list_agents', 'List registered agent adapters, capabilities, and installation availability.'),
+  tool('get_quota', 'Read remaining 5-hour/weekly quota and running task counts per account.', {
+    agent: describe(string, 'Optional agent id to filter quota summaries.')
+  })
 ];
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -92,8 +124,12 @@ export function createMcpServer(deps = {}) {
   const handlers = {
     async run_task({ prompt, ...overrides }) {
       const homeDir = await services.home();
-      const resolvePlan = deps.resolveExecutionPlan ?? (await services.configApi()).resolveExecutionPlan;
-      const plan = await resolvePlan({ config: await services.config(), ...overrides });
+      const config = await services.config();
+      const plan = deps.resolveExecutionPlan
+        ? await deps.resolveExecutionPlan({ config, ...overrides })
+        : await (deps.resolveExecutionPlanAsync ?? (await import('../core/execution-plan.mjs')).resolveExecutionPlanAsync)({
+            config, registry: await services.registry(), homeDir, ...overrides
+          });
       const prepare = await runtimeMethod('prepareNewTask');
       const prepared = await prepare({ promptText: prompt, plan, homeDir, owner: deps.owner });
       const { task, taskId, pid, status } = await launchPrepared(prepared, homeDir);
