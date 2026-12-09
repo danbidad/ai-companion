@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import test from 'node:test';
+import { BIN_PATH, APP_VERSION } from '../src/contracts.mjs';
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function killProcessTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true, stdio: 'ignore', timeout: 5_000
+    });
+    return;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    try { process.kill(pid, 'SIGKILL'); } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
+}
+
+function runProcess(command, args, { homeDir, input, timeoutMs = 15_000, children } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: path.dirname(BIN_PATH),
+      env: { ...process.env, AI_COMPANION_HOME: homeDir },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    children?.add(child);
+    let stdout = '';
+    let stderr = '';
+    let timer;
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.once('error', error => {
+      clearTimeout(timer);
+      children?.delete(child);
+      reject(error);
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      children?.delete(child);
+      resolve({ code, signal, stdout, stderr });
+    });
+    timer = setTimeout(() => killProcessTree(child.pid), timeoutMs);
+    if (input === undefined) child.stdin.end();
+    else child.stdin.end(input);
+  });
+}
+
+async function cli(homeDir, args, options = {}) {
+  const result = await runProcess(process.execPath, [BIN_PATH, ...args], { homeDir, ...options });
+  assert.equal(result.code, 0,
+    `node ${path.relative(process.cwd(), BIN_PATH)} ${args.join(' ')} exited ${result.code}\n${result.stderr}\n${result.stdout}`);
+  return result;
+}
+
+async function cliJson(homeDir, args, options) {
+  const { stdout } = await cli(homeDir, args, options);
+  try {
+    return JSON.parse(stdout);
+  } catch (error) {
+    throw new Error(`Expected JSON from aic ${args.join(' ')}; got:\n${stdout}`, { cause: error });
+  }
+}
+
+async function readCalls(homeDir) {
+  try {
+    const text = await readFile(path.join(homeDir, 'mjs-calls.jsonl'), 'utf8');
+    return text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+async function waitForCall(homeDir, predicate, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  let calls = [];
+  while (Date.now() < deadline) {
+    calls = await readCalls(homeDir);
+    if (calls.some(predicate)) return calls;
+    await delay(25);
+  }
+  assert.fail(`Timed out waiting for mock adapter call; observed ${JSON.stringify(calls)}`);
+}
+
+function createMcpClient(homeDir, children) {
+  const child = spawn(process.execPath, [BIN_PATH, 'mcp'], {
+    cwd: path.dirname(BIN_PATH),
+    env: { ...process.env, AI_COMPANION_HOME: homeDir },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true
+  });
+  children.add(child);
+  const lines = createInterface({ input: child.stdout });
+  const pending = new Map();
+  const early = new Map();
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  lines.on('line', line => {
+    let response;
+    try { response = JSON.parse(line); } catch (error) {
+      for (const waiter of pending.values()) waiter.reject(new Error(`Invalid MCP JSON line: ${line}`, { cause: error }));
+      return;
+    }
+    const key = String(response.id);
+    const waiter = pending.get(key);
+    if (waiter) {
+      pending.delete(key);
+      clearTimeout(waiter.timer);
+      waiter.resolve(response);
+    } else {
+      early.set(key, response);
+    }
+  });
+  child.once('error', error => {
+    for (const waiter of pending.values()) waiter.reject(error);
+    pending.clear();
+  });
+  child.once('close', code => {
+    children.delete(child);
+    for (const waiter of pending.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(`MCP subprocess closed with code ${code}: ${stderr}`));
+    }
+    pending.clear();
+  });
+
+  return {
+    child,
+    request(id, method, params = {}) {
+      const key = String(id);
+      if (early.has(key)) {
+        const response = early.get(key);
+        early.delete(key);
+        return Promise.resolve(response);
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(key);
+          reject(new Error(`Timed out waiting for MCP response ${id}: ${stderr}`));
+        }, 15_000);
+        pending.set(key, { resolve, reject, timer });
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n', error => {
+          if (!error) return;
+          clearTimeout(timer);
+          pending.delete(key);
+          reject(error);
+        });
+      });
+    },
+    async close() {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.stdin.end();
+      const closed = once(child, 'close');
+      const timer = setTimeout(() => killProcessTree(child.pid), 3_000);
+      try {
+        await closed;
+      } finally {
+        clearTimeout(timer);
+      }
+      children.delete(child);
+    }
+  };
+}
+
+function parseToolValue(response) {
+  assert.equal(response?.jsonrpc, '2.0');
+  assert.ok(response.result?.content?.[0]?.text, 'MCP tool reply has JSON text content');
+  const value = JSON.parse(response.result.content[0].text);
+  assert.equal(response.result.isError, undefined, JSON.stringify(value));
+  return value;
+}
+
+test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to end', async t => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'ai-companion-cli-e2e-'));
+  const children = new Set();
+  const workerPids = new Set();
+  let mcp;
+  t.after(async () => {
+    await mcp?.close();
+    for (const pid of workerPids) killProcessTree(pid);
+    for (const child of children) killProcessTree(child.pid);
+    await Promise.all([...children].map(child => Promise.race([once(child, 'close'), delay(2_000)])));
+    await rm(homeDir, { recursive: true, force: true });
+  });
+
+  // The public binary exposes version/help without needing a configured home.
+  const version = await cli(homeDir, ['--version'], { children });
+  assert.equal(version.stdout.trim(), APP_VERSION);
+  const help = await cli(homeDir, ['help'], { children });
+  assert.match(help.stdout, /Usage: aic <command>/);
+  assert.match(help.stdout, /run \[prompt\.\.\.\]/);
+
+  const initialized = await cliJson(homeDir, ['init', '--no-import-codex', '--json'], { children });
+  assert.equal(initialized.path, path.join(homeDir, 'config.json'));
+
+  const workDir = path.join(homeDir, 'workspace');
+  const adapterDir = path.join(homeDir, 'adapters');
+  await mkdir(workDir, { recursive: true });
+  await mkdir(adapterDir, { recursive: true });
+  const jsonWorker = path.join(homeDir, 'mock-json-worker.mjs');
+  await writeFile(jsonWorker, [
+    "let prompt = '';",
+    "for await (const chunk of process.stdin) prompt += chunk.toString();",
+    "process.stdout.write(JSON.stringify({ session_id: 'json-session-1', result: { adapter: 'json', prompt } }) + '\\n');"
+  ].join('\n'));
+  await writeFile(path.join(adapterDir, 'mock-json.json'), JSON.stringify({
+    type: 'cli', id: 'mock-json', displayName: 'Mock JSON Adapter', command: process.execPath,
+    args: [jsonWorker], resumeArgs: ['--resume', '{{sessionId}}'], promptViaStdin: true,
+    outputFormat: 'json', outputField: 'result', sessionIdField: 'session_id',
+    sandboxModes: ['read-only', 'workspace-write', 'danger']
+  }, null, 2));
+
+  await writeFile(path.join(adapterDir, 'mock-mjs.mjs'), [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    'const output = { status: "completed", summary: "Mock structured result.", changed_files: [], verification: [], blockers: [] };',
+    'const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));',
+    'export default function createMockAdapter({ homeDir }) {',
+    '  return {',
+    '    id: "mock-mjs", displayName: "Mock MJS Adapter", kind: "plugin",',
+    '    capabilities: { streaming: true, resume: true, structuredOutput: "prompt-enforced", sandboxModes: ["read-only", "workspace-write", "danger"], multiAccount: false, quotaAware: false },',
+    '    async checkAvailability() { return { available: true, version: "local fixture" }; },',
+    '    async execute(ctx) {',
+    '      const match = /MOCK_MODE:([a-z-]+)/.exec(ctx.prompt);',
+    '      const mode = match?.[1] ?? "repair-turn";',
+    '      const call = { taskId: ctx.taskId, runNumber: ctx.runNumber, mode, model: ctx.model, sandbox: ctx.sandbox, cwd: ctx.cwd, sessionId: ctx.sessionId, prompt: ctx.prompt };',
+    '      fs.appendFileSync(path.join(homeDir, "mjs-calls.jsonl"), JSON.stringify(call) + "\\n");',
+    '      ctx.logRaw?.(`mock-mjs:${mode}:run${ctx.runNumber}`);',
+    '      if (ctx.schema) {',
+    '        if (!ctx.sessionId) return { rawOutput: JSON.stringify({ status: "completed", summary: "intentionally invalid first turn" }), exitCode: 0, sessionId: "native-mjs-session" };',
+    '        return { rawOutput: JSON.stringify(output), exitCode: 0, sessionId: ctx.sessionId };',
+    '      }',
+    '      if (["watch", "fanin-slow", "fanin-fast", "cancel", "abandon", "mcp"].includes(mode)) {',
+    '        ctx.emit({ type: "progress.report", text: `[progress 1/2] ${mode}` });',
+    '        if (mode === "fanin-slow") {',
+    '          while (!fs.existsSync(path.join(homeDir, "release-fanin-slow"))) await sleep(25);',
+    '        } else if (mode === "cancel" || mode === "abandon") await sleep(30_000);',
+    '        else await sleep(mode === "fanin-fast" ? 150 : mode === "watch" ? 700 : 100);',
+    '      }',
+    '      return { rawOutput: JSON.stringify({ adapter: "mjs", mode }), exitCode: 0, sessionId: ctx.sessionId ?? "native-mjs-session" };',
+    '    }',
+    '  };',
+    '}'
+  ].join('\n'));
+
+  const config = JSON.parse(await readFile(path.join(homeDir, 'config.json'), 'utf8'));
+  config.watchdog = { inactivityMs: 30_000, initialReportMs: 30_000, noReportMs: 30_000,
+    repeatMs: 30_000, exitGraceMs: 30_000, silenceTimeoutMs: 5_000 };
+  config.roles['e2e-custom'] = {
+    description: 'Local E2E repair and resume role.', agent: 'mock-mjs', model: 'fixture-model-v1',
+    effort: 'high', sandbox: 'danger', schema: 'code-change', cwd: workDir
+  };
+  await writeFile(path.join(homeDir, 'config.json'), JSON.stringify(config, null, 2));
+
+  const roles = await cliJson(homeDir, ['roles', '--json'], { children });
+  assert.ok(Array.isArray(roles));
+  assert.equal(roles.find(role => role.name === 'e2e-custom')?.agent, 'mock-mjs');
+  const agents = await cliJson(homeDir, ['agents', '--json'], { children, timeoutMs: 20_000 });
+  assert.ok(Array.isArray(agents));
+  assert.ok(agents.some(agent => agent.id === 'mock-json'), 'the declarative JSON adapter is registered');
+  assert.ok(agents.some(agent => agent.id === 'mock-mjs' && agent.available));
+
+  // --agent=value and -- preserve a leading-dash token as prompt text.
+  const jsonRun = await cliJson(homeDir, [
+    'run', '--agent=mock-json', '--no-protocol', '--json', '--', '--literal-mock-prompt-token'
+  ], { children });
+  assert.equal(jsonRun.task.agent, 'mock-json');
+  assert.equal(jsonRun.result.status, 'completed');
+  assert.deepEqual(JSON.parse(jsonRun.result.rawOutput), {
+    adapter: 'json', prompt: '--literal-mock-prompt-token'
+  });
+  const jsonLogs = await cli(homeDir, ['logs', jsonRun.task.taskId, '--raw'], { children });
+  assert.match(jsonLogs.stdout, /json-session-1/);
+  const followedLogs = await cli(homeDir, ['logs', jsonRun.task.taskId, '-f'], { children });
+  assert.match(followedLogs.stdout, /task\.completed/);
+
+  const rejectedOption = await runProcess(process.execPath, [BIN_PATH, 'run', 'should-not-run', '--running'], {
+    homeDir, children
+  });
+  assert.notEqual(rejectedOption.code, 0);
+  assert.match(rejectedOption.stderr, /Unknown option '--running' for run/);
+
+  // Custom role supplies code-change schema. Mock output fails once, receives
+  // the saved native session for the repair turn, then validates successfully.
+  const foreground = await cliJson(homeDir, [
+    'run', 'MOCK_MODE:repair', '--role', 'e2e-custom', '--schema', 'code-change', '--no-protocol', '--json'
+  ], { children });
+  assert.equal(foreground.task.agent, 'mock-mjs');
+  assert.equal(foreground.task.role, 'e2e-custom');
+  assert.equal(foreground.task.model, 'fixture-model-v1');
+  assert.equal(foreground.task.sandbox, 'danger');
+  assert.equal(foreground.task.cwd, workDir);
+  assert.equal(foreground.result.status, 'completed');
+  assert.equal(foreground.result.repairAttempted, true);
+  assert.equal(foreground.result.sessionId, 'native-mjs-session');
+  assert.deepEqual(foreground.result.structuredOutput, {
+    status: 'completed', summary: 'Mock structured result.', changed_files: [], verification: [], blockers: []
+  });
+  let mjsCalls = await readCalls(homeDir);
+  const repairCalls = mjsCalls.filter(call => call.taskId === foreground.task.taskId && call.runNumber === 1);
+  assert.equal(repairCalls.length, 2, 'an invalid schema response triggers exactly one repair execution');
+  assert.equal(repairCalls[0].sessionId, null);
+  assert.equal(repairCalls[1].sessionId, 'native-mjs-session');
+  assert.match(repairCalls[1].prompt, /Repair the previous response/);
+
+  const resumed = await cliJson(homeDir, [
+    'resume', foreground.task.taskId, 'MOCK_MODE:resume', '--json'
+  ], { children });
+  assert.equal(resumed.task.runCount, 2);
+  assert.equal(resumed.task.agent, 'mock-mjs');
+  assert.equal(resumed.task.model, 'fixture-model-v1');
+  assert.equal(resumed.task.sandbox, 'danger');
+  assert.equal(resumed.task.cwd, workDir);
+  assert.equal(resumed.task.agentSessionId, 'native-mjs-session');
+  assert.equal(resumed.result.status, 'completed');
+  mjsCalls = await readCalls(homeDir);
+  const resumeCall = mjsCalls.find(call => call.taskId === foreground.task.taskId && call.runNumber === 2);
+  assert.ok(resumeCall, 'resume invokes the saved mock agent');
+  assert.equal(resumeCall.mode, 'resume');
+  assert.equal(resumeCall.model, 'fixture-model-v1');
+  assert.equal(resumeCall.sandbox, 'danger');
+  assert.equal(resumeCall.cwd, workDir);
+  assert.equal(resumeCall.sessionId, 'native-mjs-session');
+
+  const directResult = await cliJson(homeDir, ['result', foreground.task.taskId, '--json'], { children });
+  assert.equal(directResult.status, 'completed');
+  assert.equal(Object.hasOwn(directResult, 'task'), false, 'result --json returns the core result directly');
+  const shown = await cliJson(homeDir, ['show', foreground.task.taskId, '--json'], { children });
+  assert.equal(shown.task.taskId, foreground.task.taskId);
+  assert.ok(Array.isArray(shown.events));
+  assert.equal(shown.result.status, 'completed');
+  const listed = await cliJson(homeDir, ['ps', '--all', '--json'], { children });
+  assert.ok(Array.isArray(listed));
+  assert.ok(listed.some(task => task.taskId === foreground.task.taskId));
+
+  // A detached run reports a PID. The first watch wakes at initial_report and
+  // the second watch resumes its cursor until the final result is available.
+  const detached = await cliJson(homeDir, [
+    'run', 'MOCK_MODE:watch', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+  ], { children });
+  workerPids.add(detached.pid);
+  assert.equal(typeof detached.taskId, 'string');
+  assert.ok(Number.isInteger(detached.pid) && detached.pid > 0);
+  assert.ok(['starting', 'running'].includes(detached.status));
+  await waitForCall(homeDir, call => call.taskId === detached.taskId && call.mode === 'watch');
+  const alert = await cliJson(homeDir, [
+    'watch', detached.taskId, '--wake-on-alert', '--json', '--poll-interval-ms', '10', '--timeout-ms', '5000'
+  ], { children });
+  assert.equal(alert.status, 'alert');
+  assert.equal(alert.triggeredTaskId, detached.taskId);
+  assert.equal(alert.alerts[0].kind, 'initial_report');
+  const completedWatch = await cliJson(homeDir, [
+    'watch', detached.taskId, '--json', '--poll-interval-ms', '10', '--timeout-ms', '5000'
+  ], { children });
+  assert.equal(completedWatch.status, 'completed');
+  assert.equal(completedWatch.results[0].status, 'completed');
+  workerPids.delete(detached.pid);
+
+  // Fan-in watch --any wakes when either detached task completes while keeping
+  // both task snapshots in the returned report; --all then drains the other.
+  const fanInSlow = await cliJson(homeDir, [
+    'run', 'MOCK_MODE:fanin-slow', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+  ], { children });
+  const fanInFast = await cliJson(homeDir, [
+    'run', 'MOCK_MODE:fanin-fast', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+  ], { children });
+  for (const run of [fanInSlow, fanInFast]) {
+    workerPids.add(run.pid);
+    assert.ok(Number.isInteger(run.pid) && run.pid > 0);
+  }
+  await waitForCall(homeDir, call => call.taskId === fanInSlow.taskId && call.mode === 'fanin-slow');
+  await waitForCall(homeDir, call => call.taskId === fanInFast.taskId && call.mode === 'fanin-fast');
+  const anyWatch = await cliJson(homeDir, [
+    'watch', fanInSlow.taskId, fanInFast.taskId, '--any', '--json', '--poll-interval-ms', '10', '--timeout-ms', '5000'
+  ], { children });
+  assert.equal(anyWatch.status, 'completed');
+  assert.equal(anyWatch.triggeredTaskId, fanInFast.taskId);
+  assert.deepEqual(new Set(anyWatch.tasks.map(task => task.taskId)), new Set([fanInSlow.taskId, fanInFast.taskId]));
+  assert.equal(anyWatch.tasks.find(task => task.taskId === fanInSlow.taskId).status, 'running',
+    'the slower fan-in worker remains active when --any returns');
+  await writeFile(path.join(homeDir, 'release-fanin-slow'), 'continue');
+  const allWatch = await cliJson(homeDir, [
+    'watch', fanInSlow.taskId, fanInFast.taskId, '--all', '--json', '--poll-interval-ms', '10', '--timeout-ms', '5000'
+  ], { children });
+  assert.ok(allWatch.tasks.every(task => task.status === 'completed'));
+  workerPids.delete(fanInSlow.pid);
+  workerPids.delete(fanInFast.pid);
+
+  // Cancel an active detached worker and confirm the returned core task state.
+  const toCancel = await cliJson(homeDir, [
+    'run', 'MOCK_MODE:cancel', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+  ], { children });
+  workerPids.add(toCancel.pid);
+  await waitForCall(homeDir, call => call.taskId === toCancel.taskId && call.mode === 'cancel');
+  const cancelled = await cliJson(homeDir, ['cancel', toCancel.taskId, '--reason', 'E2E cleanup', '--json'], { children });
+  assert.equal(cancelled.taskId, toCancel.taskId);
+  assert.equal(cancelled.status, 'cancelled');
+  workerPids.delete(toCancel.pid);
+
+  // Kill one intentionally stuck detached worker so CLI gc reaps it as lost.
+  const abandoned = await cliJson(homeDir, [
+    'run', 'MOCK_MODE:abandon', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+  ], { children });
+  workerPids.add(abandoned.pid);
+  await waitForCall(homeDir, call => call.taskId === abandoned.taskId && call.mode === 'abandon');
+  killProcessTree(abandoned.pid);
+  await delay(100);
+  const collected = await cliJson(homeDir, ['gc', '--json'], { children });
+  assert.ok(collected.closed.some(task => task.taskId === abandoned.taskId && task.status === 'lost'));
+  workerPids.delete(abandoned.pid);
+
+  // MCP uses the real binary's stdio transport and shares the isolated home.
+  mcp = createMcpClient(homeDir, children);
+  const initializedMcp = await mcp.request(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } });
+  assert.equal(initializedMcp.result.serverInfo.name, 'ai-companion');
+  assert.equal(initializedMcp.result.protocolVersion, '2024-11-05');
+  const toolList = await mcp.request(2, 'tools/list');
+  assert.ok(toolList.result.tools.some(tool => tool.name === 'run_task'));
+  assert.ok(toolList.result.tools.some(tool => tool.name === 'wait_events'));
+  assert.ok(toolList.result.tools.some(tool => tool.name === 'get_result'));
+
+  const mcpRoles = parseToolValue(await mcp.request(3, 'tools/call', {
+    name: 'list_roles', arguments: {}
+  }));
+  assert.ok(mcpRoles.roles.some(role => role.name === 'e2e-custom'));
+  const mcpRun = parseToolValue(await mcp.request(4, 'tools/call', {
+    name: 'run_task', arguments: {
+      prompt: 'MOCK_MODE:mcp', agent: 'mock-mjs', model: 'mcp-fixture-model',
+      sandbox: 'workspace-write', cwd: workDir, noProtocol: true
+    }
+  }));
+  workerPids.add(mcpRun.pid);
+  assert.ok(Number.isInteger(mcpRun.pid) && mcpRun.pid > 0);
+  const mcpWait = parseToolValue(await mcp.request(5, 'tools/call', {
+    name: 'wait_events', arguments: {
+      taskIds: [mcpRun.taskId], any: true, wakeOnAlert: false,
+      silenceTimeoutSec: 5, timeoutSec: 10
+    }
+  }));
+  assert.equal(mcpWait.status, 'completed');
+  assert.equal(mcpWait.tasks[0].taskId, mcpRun.taskId);
+  const mcpResult = parseToolValue(await mcp.request(6, 'tools/call', {
+    name: 'get_result', arguments: { taskId: mcpRun.taskId }
+  }));
+  assert.equal(mcpResult.status, 'completed');
+  assert.equal(mcpResult.taskId, mcpRun.taskId);
+  workerPids.delete(mcpRun.pid);
+});

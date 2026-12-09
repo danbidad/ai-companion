@@ -1,0 +1,310 @@
+import { createReadStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { once } from 'node:events';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { APP_VERSION, EVENT_TYPES, TERMINAL_STATUSES } from '../contracts.mjs';
+import { createAdapterRegistry } from '../adapters/registry.mjs';
+import { selectAccount } from '../core/account-router.mjs';
+import { initConfig, listRoles, loadConfig, resolveExecutionPlan, resolveHomeDir } from '../core/config.mjs';
+import { launchDetachedWorker } from '../core/detached-runner.mjs';
+import * as store from '../core/store.mjs';
+import { watchTasks } from '../core/watcher.mjs';
+import { cancelTask, prepareNewTask, prepareResumeTask, runTaskWorker } from '../core/worker-runtime.mjs';
+import { createMcpServer } from '../mcp/server.mjs';
+import { createServices, recentEvents, resultForRun } from '../monitor/data.mjs';
+import { startTui } from '../monitor/tui.mjs';
+import { startWebServer } from '../monitor/web-server.mjs';
+import { stripBom } from '../utils/fs.mjs';
+import { parseArgs } from './args.mjs';
+import {
+  renderAccountsTable, renderAgentsTable, renderEventLine, renderHelp, renderQuotaReport,
+  renderResultOutput, renderRolesTable, renderTaskDetail, renderTaskTable
+} from './format.mjs';
+
+const print = text => process.stdout.write(`${text}\n`);
+const printJson = value => print(JSON.stringify(value, null, 2));
+const liveEvents = new Set([EVENT_TYPES.PROGRESS_REPORT, EVENT_TYPES.WARNING, EVENT_TYPES.ACTIVITY,
+  EVENT_TYPES.TOOL_START, EVENT_TYPES.TOOL_END]);
+
+function printOutput(text) {
+  if (text) process.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
+}
+
+async function readPrompt(words, promptFile) {
+  let prompt;
+  if (words.length) prompt = words.join(' ');
+  else if (promptFile !== undefined) prompt = await readFile(promptFile, 'utf8');
+  else if (!process.stdin.isTTY) {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+    prompt = Buffer.concat(chunks).toString('utf8');
+  }
+  prompt = stripBom(prompt);
+  if (!prompt.trim()) throw new Error('A prompt is required. Pass text, use --prompt-file, or pipe text on stdin.');
+  return prompt;
+}
+
+function executionOverrides(options) {
+  const { agent, role, model, effort, schema, account, pool, excludeOrchestrator, cwd, noProtocol } = options;
+  let { sandbox } = options;
+  if ([sandbox !== undefined, options.write, options.danger].filter(Boolean).length > 1) {
+    throw new Error('Choose one of --sandbox, --write, and --danger.');
+  }
+  if (account !== undefined && (pool !== undefined || excludeOrchestrator)) {
+    throw new Error('--account cannot be combined with --pool or --exclude-orchestrator.');
+  }
+  if (options.write) sandbox = 'workspace-write';
+  if (options.danger) sandbox = 'danger';
+  return { agent, role, model, effort, sandbox, schema, account, pool, excludeOrchestrator, cwd, noProtocol };
+}
+
+async function loadRegistry(homeDir, config) {
+  const registry = createAdapterRegistry({ homeDir, config });
+  await registry.loadExternal();
+  return registry;
+}
+
+function requireAdapter(registry, id) {
+  const adapter = registry.get(id);
+  if (!adapter) throw new Error(`No adapter registered for agent '${id}'. See aic agents.`);
+  return adapter;
+}
+
+function requireTask(taskId, homeDir) {
+  const task = store.readTask(taskId, { homeDir });
+  if (!task) throw new Error(`Task not found: ${taskId}`);
+  return task;
+}
+
+async function runCommand(command, positionals, options, homeDir) {
+  const overrides = executionOverrides(options);
+  const config = loadConfig({ homeDir });
+  const registry = await loadRegistry(homeDir, config);
+  const resuming = command === 'resume';
+  const plan = resuming ? null : resolveExecutionPlan({ config, ...overrides });
+  const previous = resuming ? requireTask(positionals[0], homeDir) : null;
+  const adapter = requireAdapter(registry, overrides.agent ?? (previous ?? plan).agent);
+  const promptText = await readPrompt(resuming ? positionals.slice(1) : positionals, options.promptFile);
+
+  if (options.dryRun) {
+    const accounts = config.agents?.[plan.agent]?.accounts ?? {};
+    let selection;
+    if (!plan.account && adapter.capabilities.multiAccount && Object.keys(accounts).length) {
+      selection = await selectAccount({ agentId: plan.agent, adapter, accounts, pool: plan.pool,
+        excludeOrchestrator: plan.excludeOrchestrator, quotaCost5h: plan.quotaCost5h, config, homeDir, dryRun: true });
+    }
+    const preview = { dryRun: true, plan, ...selection };
+    if (options.json) printJson(preview);
+    else {
+      print('Execution plan');
+      printJson({ ...plan, ...selection });
+    }
+    return;
+  }
+
+  if (resuming) {
+    const changesAgent = overrides.agent !== undefined && overrides.agent !== previous.agent;
+    const reroutesAccount = overrides.pool !== undefined || overrides.excludeOrchestrator === true;
+    if (overrides.account === undefined && (changesAgent || reroutesAccount)) overrides.account = null;
+    if (changesAgent || (overrides.account !== undefined && overrides.account !== previous.account)) {
+      overrides.agentSessionId = null;
+    }
+  }
+  const task = resuming
+    ? prepareResumeTask(previous.taskId, { promptText, overrides, config, homeDir })
+    : prepareNewTask({ promptText, plan, homeDir, owner: options.owner });
+  const { taskId, runCount: runNumber } = task;
+  if (options.detach) {
+    const launch = await launchDetachedWorker({ taskId, runNumber, homeDir });
+    const { agent, role, model, effort, sandbox, cwd, status } = requireTask(taskId, homeDir);
+    const watchCommand = `aic watch ${taskId}`;
+    const watchAlertCommand = `${watchCommand} --wake-on-alert`;
+    const info = { ...launch, agent, role, model, effort, sandbox, cwd, status, watchCommand, watchAlertCommand };
+    if (options.json) printJson(info);
+    else print(`Started ${taskId} with ${agent} (PID ${launch.pid}, ${status}).\n${watchCommand}\n${watchAlertCommand}`);
+    return;
+  }
+
+  const result = await runTaskWorker(taskId, {
+    homeDir, runNumber, registry, config,
+    onEvent: options.json ? undefined : event => {
+      if (liveEvents.has(event.type)) process.stderr.write(`${renderEventLine(event, process.stderr)}\n`);
+    }
+  });
+  const current = requireTask(taskId, homeDir);
+  if (options.json) printJson({ task: current, result });
+  else {
+    printOutput(renderResultOutput(result));
+    if (result?.errorMessage) process.stderr.write(`${result.errorMessage}\n`);
+  }
+  process.exitCode = result?.exitCode ?? current.exitCode ?? 1;
+}
+
+async function withSignals(names, action) {
+  const controller = new AbortController();
+  const handlers = names.map(name => [name, () => {
+    process.exitCode = name === 'SIGINT' ? 130 : 143;
+    controller.abort();
+  }]);
+  for (const [name, handler] of handlers) process.on(name, handler);
+  try {
+    return await action(controller.signal);
+  } finally {
+    for (const [name, handler] of handlers) process.off(name, handler);
+  }
+}
+
+async function logs(taskId, options, homeDir) {
+  requireTask(taskId, homeDir);
+  if (options.raw && !options.follow) {
+    process.stdout.write(store.readRawLog(taskId, { homeDir }));
+    return;
+  }
+  if (!options.follow) {
+    for (const event of store.readEvents(taskId, { homeDir }).events) print(renderEventLine(event));
+    return;
+  }
+
+  let offset = 0;
+  const rawFile = options.raw ? store.taskRawLogPath(homeDir, taskId) : null;
+  await withSignals(['SIGINT', 'SIGTERM'], async signal => {
+    while (!signal.aborted) {
+      const task = requireTask(taskId, homeDir);
+      if (rawFile) {
+        const size = (await stat(rawFile).catch(error => {
+          if (error.code !== 'ENOENT') throw error;
+        }))?.size ?? 0;
+        if (size > offset) {
+          for await (const chunk of createReadStream(rawFile, { start: offset, end: size - 1, signal })) {
+            if (!process.stdout.write(chunk)) await once(process.stdout, 'drain', { signal });
+          }
+          offset = size;
+        }
+      } else {
+        const { events, nextOffset } = store.readEvents(taskId, { homeDir, fromOffset: offset, limit: 256 });
+        for (const event of events) {
+          if (!print(renderEventLine(event))) await once(process.stdout, 'drain', { signal });
+        }
+        if (nextOffset !== offset) {
+          offset = nextOffset;
+          continue;
+        }
+      }
+      if (TERMINAL_STATUSES.has(task.status)) return;
+      await delay(200, undefined, { signal });
+    }
+  }).catch(error => {
+    if (error.name !== 'AbortError') throw error;
+  });
+}
+
+async function watch(taskIds, options, homeDir) {
+  await withSignals(['SIGINT', 'SIGTERM'], async signal => {
+    const report = await watchTasks({
+      homeDir, taskIds, any: options.all ? false : options.any ?? true, wakeOnAlert: options.wakeOnAlert,
+      silenceTimeoutMs: options.silenceTimeoutMs, timeoutMs: options.timeoutMs,
+      pollIntervalMs: options.pollIntervalMs, watcherKey: options.watcherKey, signal,
+      onEvent: options.json ? undefined : event => process.stderr.write(`${renderEventLine(event, process.stderr)}\n`)
+    });
+    if (options.json) printJson(report);
+    else if (report.status === 'alert') {
+      for (const alert of report.alerts) print(`Alert (${alert.kind}) ${renderEventLine(alert)}`);
+      const key = options.watcherKey;
+      const command = `aic watch ${taskIds.join(' ')} --wake-on-alert${options.all ? ' --all' : options.any === false ? ' --no-any' : ''}`;
+      if (key && !/^[\w-]+$/.test(key)) print('Run the same watch command again to continue from the saved cursor.');
+      else print(`Continue watching: ${command}${key ? ` --watcher-key=${key}` : ''}`);
+    } else {
+      print(`Watch: ${report.status}`);
+      print(renderTaskTable(report.tasks));
+    }
+    if (!signal.aborted) process.exitCode = report.exitCode;
+  });
+}
+
+async function serveUi(homeDir, options) {
+  await withSignals(['SIGINT', 'SIGTERM'], async signal => {
+    const dashboard = await startWebServer({ homeDir, port: options.port, host: options.host, openBrowser: !options.noOpen });
+    try {
+      print(`Dashboard: ${dashboard.url}`);
+      if (!signal.aborted) await once(signal, 'abort');
+    } finally {
+      await dashboard.close();
+    }
+  });
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  const { command, positionals, options } = parseArgs(argv);
+  if (options.version) return print(APP_VERSION);
+  if (options.help || command === 'help') return print(renderHelp(command === 'help' ? positionals[0] : command));
+  const homeDir = path.resolve(resolveHomeDir());
+  const [argument] = positionals;
+  const output = (value, render) => options.json ? printJson(value) : print(render(value));
+
+  switch (command) {
+    case 'run':
+    case 'resume':
+      return runCommand(command, positionals, options, homeDir);
+    case '__worker': {
+      const config = loadConfig({ homeDir });
+      const registry = await loadRegistry(homeDir, config);
+      const result = await runTaskWorker(argument, { homeDir, runNumber: options.run, registry, config });
+      process.exitCode = result?.exitCode ?? requireTask(argument, homeDir).exitCode ?? 1;
+      return;
+    }
+    case 'ps': {
+      const { agent, cwd, owner, status, running, all } = options;
+      const limit = options.limit ?? (all ? undefined : 20);
+      return output(store.listTasks({ homeDir, agent, cwd, owner, status, limit, runningOnly: running }), renderTaskTable);
+    }
+    case 'show':
+    case 'result': {
+      const task = requireTask(argument, homeDir);
+      const result = resultForRun(task, store.readResult(argument, { homeDir }));
+      if (command === 'show') {
+        const events = await recentEvents(store, argument, { homeDir, limit: 50 });
+        return output({ task, events, result }, () => renderTaskDetail(task, events, result));
+      }
+      if (options.json) return printJson(result);
+      if (!result) throw new Error(`No result yet for ${argument}.`);
+      const text = renderResultOutput(result, { raw: options.raw });
+      if (options.raw) return process.stdout.write(text);
+      return printOutput(text || result.errorMessage);
+    }
+    case 'logs':
+      return logs(argument, options, homeDir);
+    case 'watch':
+      return watch(positionals, options, homeDir);
+    case 'cancel':
+      return output(cancelTask(argument, { homeDir, reason: options.reason }), task => `${task.taskId}: ${task.status}`);
+    case 'top':
+      return startTui({ homeDir });
+    case 'ui':
+      return serveUi(homeDir, options);
+    case 'mcp':
+      return createMcpServer({ homeDir }).start();
+    case 'roles':
+      return output(listRoles(loadConfig({ homeDir })), renderRolesTable);
+    case 'agents':
+      return output(await createServices({ homeDir }).agents(), renderAgentsTable);
+    case 'accounts': {
+      const config = loadConfig({ homeDir });
+      const accountsByAgent = Object.entries(config.agents ?? {}).map(([agent, entry]) => [agent, entry?.accounts ?? {}]);
+      if (argument && !accountsByAgent.some(([agent]) => agent === argument)) {
+        requireAdapter(await loadRegistry(homeDir, config), argument);
+        accountsByAgent.push([argument, {}]);
+      }
+      const selected = argument ? accountsByAgent.filter(([agent]) => agent === argument) : accountsByAgent;
+      return output(Object.fromEntries(selected), renderAccountsTable);
+    }
+    case 'quota':
+      return output(await createServices({ homeDir }).quotas(argument), renderQuotaReport);
+    case 'gc':
+      return output(await store.gcTasks({ homeDir }), value =>
+        `Closed ${value.closed.length} lost task(s). ${value.alive.length} active task(s).`);
+    case 'init':
+      initConfig({ homeDir, importCodex: !options.noImportCodex, force: options.force });
+      return output({ path: path.join(homeDir, 'config.json') }, value => `Configuration: ${value.path}`);
+  }
+}

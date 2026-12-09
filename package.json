@@ -1,0 +1,36 @@
+{
+  "name": "ai-companion",
+  "version": "0.1.0",
+  "description": "Unified multi-agent orchestrator, detached worker runner, live monitor (TUI/Web UI), and MCP server",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "ai-companion": "./bin/ai-companion.mjs",
+    "aic": "./bin/ai-companion.mjs"
+  },
+  "scripts": {
+    "start": "node ./bin/ai-companion.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "orchestrator",
+    "codex",
+    "claude",
+    "agy",
+    "acp",
+    "mcp"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/danbidad/ai-companion.git"
+  },
+  "bugs": {
+    "url": "https://github.com/danbidad/ai-companion/issues"
+  },
+  "homepage": "https://github.com/danbidad/ai-companion#readme",
+  "license": "MIT"
+}

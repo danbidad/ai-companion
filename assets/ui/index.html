@@ -1,0 +1,1118 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__APP_NAME__</title>
+  <link rel="icon" href="data:,">
+  <style>
+    :root {
+      color-scheme: dark;
+      --page: #151827; --panel: #1c2032; --raised: #252a40; --line: #37405a;
+      --text: #edf1fc; --muted: #abb6d0; --accent: #a9bbff; --selected: #292f4e;
+      --running: #76dbc5; --completed: #a8d887; --failed: #ffacaf; --warning: #ffd084;
+      --mono: 'Cascadia Mono', Consolas, monospace;
+      font: 14px/1.5 'Segoe UI', system-ui, sans-serif;
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --page: #ecf0f8; --panel: #fff; --raised: #f1f4fb; --line: #cbd4e6;
+      --text: #1d263d; --muted: #51617f; --accent: #304cb0; --selected: #e7edff;
+      --running: #176951; --completed: #366721; --failed: #a33444; --warning: #845208;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--text); }
+    button, select, input, textarea {
+      font: inherit; color: var(--text); background: var(--panel);
+      border: 1px solid var(--line); border-radius: 6px; padding: 6px 11px;
+    }
+    button { cursor: pointer; }
+    button:disabled { cursor: default; opacity: .65; }
+    button:hover:not(:disabled), select:hover { border-color: var(--accent); }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    [hidden] { display: none !important; }
+    .shell { max-width: 1536px; margin-inline: auto; padding-inline: clamp(16px, 4vw, 60px); }
+    header { border-bottom: 1px solid var(--line); background: var(--panel); }
+    .masthead, .toolbar, .actions, .filters, .pane-heading, .tabs, .card-heading, .chips {
+      display: flex; align-items: center; gap: 10px;
+    }
+    .masthead { min-height: 76px; flex-wrap: wrap; justify-content: space-between; padding-block: 12px; }
+    .brand { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+    .brand h1 { margin: 0; font-size: clamp(20px, 3vw, 28px); letter-spacing: -.04em; }
+    .connection { color: var(--warning); display: inline-flex; align-items: center; gap: 6px; font-size: .86rem; }
+    .connection[data-live="true"] { color: var(--running); }
+    .connection::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .toolbar { justify-content: space-between; flex-wrap: wrap; padding-block: 22px; gap: 16px; }
+    .summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding: 0; margin: 0; list-style: none; color: var(--muted); }
+    .summary strong { margin-right: 5px; font: 600 1.4rem/1 var(--mono); font-variant-numeric: tabular-nums; }
+    .running { color: var(--running); }
+    .completed { color: var(--completed); }
+    .failed { color: var(--failed); }
+    .warning { color: var(--warning); }
+    .filters { flex-wrap: wrap; }
+    .filters label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+    .workspace { display: grid; grid-template-columns: minmax(250px, 360px) minmax(0, 1fr); gap: 18px; padding-bottom: 32px; }
+    .pane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; min-height: 410px; }
+    .pane-heading { min-height: 57px; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+    h2, h3 { margin: 0; font-size: 1rem; }
+    #detail-title { font-family: var(--mono); overflow-wrap: anywhere; }
+    .task-list { max-height: 66vh; overflow: auto; display: grid; gap: 8px; padding: 10px; }
+    .task-card { text-align: left; padding: 11px; background: var(--raised); min-width: 0; }
+    .task-card[aria-pressed="true"] { border-color: var(--accent); background: var(--selected); }
+    .task-card[data-warning="true"] { border-left: 3px solid var(--warning); }
+    .card-heading { justify-content: space-between; font-family: var(--mono); }
+    .card-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .badge { font-size: .84rem; white-space: nowrap; color: var(--muted); }
+    .badge.running { color: var(--running); }
+    .badge.completed { color: var(--completed); }
+    .badge.failed { color: var(--failed); }
+    .chips { gap: 5px; flex-wrap: wrap; margin-top: 8px; color: var(--muted); }
+    .chip { font-size: .79rem; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; overflow-wrap: anywhere; }
+    .task-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; color: var(--muted); font-size: .83rem; }
+    .progress-label { margin-top: 7px; overflow-wrap: anywhere; color: var(--text); font-size: .85rem; }
+    progress { appearance: none; display: block; height: 4px; width: 100%; margin-top: 6px; border: 0; background: var(--line); border-radius: 10px; }
+    progress::-webkit-progress-bar { background: var(--line); border-radius: 10px; }
+    progress::-webkit-progress-value { background: var(--accent); border-radius: 10px; }
+    progress::-moz-progress-bar { background: var(--accent); border-radius: 10px; }
+    .tabs { gap: 22px; border-bottom: 1px solid var(--line); padding: 0 16px; }
+    .tabs button { padding: 12px 0 10px; background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); }
+    .tabs button[aria-selected="true"] { color: var(--accent); border-color: var(--accent); }
+    .tab-panel { padding: 14px 16px; max-height: 63vh; overflow: auto; }
+    .empty { color: var(--muted); padding: 14px 16px; margin: 0; }
+    .timeline { margin: 0; padding: 0; list-style: none; }
+    .timeline li { display: grid; grid-template-columns: 90px 140px minmax(0, 1fr); gap: 8px 14px; padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+    .timeline time, .event-type { font: .83rem/1.6 var(--mono); color: var(--muted); }
+    .timeline .warning .event-type { color: inherit; }
+    pre { padding: 12px; margin: 8px 0 0; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font: .92rem/1.55 var(--mono); }
+    .cancel { color: var(--failed); }
+    #feedback { margin: 0; padding: 0 16px; color: var(--warning); }
+    #feedback:not(:empty) { padding-block: 8px; border-bottom: 1px solid var(--line); }
+    dialog { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px 0 0 10px; padding: 0; margin: 0 0 0 auto; width: min(460px, 100vw); max-width: 100vw; height: 100dvh; max-height: 100dvh; }
+    dialog::backdrop { background: #0e1220a1; }
+    #quota-content { padding: 16px; }
+    .quota { padding: 10px 0 16px; border-bottom: 1px solid var(--line); }
+    .quota dl { margin: 8px 0 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; }
+    .quota dt { color: var(--muted); overflow-wrap: anywhere; }
+    .quota dd { margin: 0; font-family: var(--mono); }
+    .view-nav, .settings-nav, .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .view-nav button[aria-current], .settings-nav button[aria-pressed="true"] {
+      color: var(--accent); border-color: var(--accent); background: var(--selected);
+    }
+    #settings-view { padding-block: 22px 32px; }
+    .settings-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; }
+    .settings-heading h2 { font-size: 1.4rem; }
+    #config-path { color: var(--muted); font: .86rem/1.5 var(--mono); overflow-wrap: anywhere; }
+    #save-settings { color: var(--accent); background: var(--selected); border-color: var(--accent); }
+    #settings-feedback, #raw-feedback { margin: 0; overflow-wrap: anywhere; }
+    #settings-feedback:not(:empty) { margin-top: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; }
+    .settings-pane { margin-top: 16px; }
+    .settings-nav { padding: 10px 16px; border-bottom: 1px solid var(--line); }
+    .settings-nav button { text-align: left; }
+    #settings-editor { min-inline-size: 0; border: 0; margin: 0; padding: 16px; }
+    .settings-heading + .settings-grid, .settings-grid + .settings-heading { margin-top: 16px; }
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 14px 20px; }
+    .setting-field { display: grid; align-content: start; gap: 5px; min-width: 0; color: var(--muted); }
+    .setting-field.wide { grid-column: 1 / -1; }
+    .setting-field input, .setting-field select, .setting-field textarea, .accounts input { width: 100%; min-width: 0; background: var(--raised); }
+    .setting-field textarea { resize: vertical; }
+    .setting-field small { color: var(--muted); overflow-wrap: anywhere; }
+    .settings-item-bar { margin-bottom: 16px; }
+    .settings-item-bar select { max-width: 100%; min-width: min(100%, 215px); }
+    .settings-item-bar > label { display: grid; gap: 4px; color: var(--muted); }
+    .accounts { width: 100%; border-collapse: collapse; table-layout: fixed; margin-top: 8px; }
+    .accounts td, .accounts th { border-bottom: 1px solid var(--line); padding: 6px; text-align: left; }
+    .accounts th { color: var(--muted); font-weight: 500; }
+    .accounts .account-alias { width: 25%; }
+    .accounts .account-action { width: 82px; }
+    #raw-json { min-height: 340px; font: .92rem/1.5 var(--mono); tab-size: 2; }
+    #reset-dialog { width: min(440px, calc(100vw - 32px)); height: fit-content; margin: auto; border-radius: 10px; }
+    #reset-dialog form { display: grid; gap: 14px; padding: 16px; }
+    #reset-dialog p { margin: 0; }
+    @media (max-width: 820px) {
+      .workspace { grid-template-columns: minmax(215px, 1fr) minmax(0, 1.65fr); }
+      .timeline li { grid-template-columns: 85px minmax(0, 1fr); }
+      .event-message { grid-column: 2; }
+    }
+    @media (max-width: 620px) {
+      .workspace { grid-template-columns: minmax(0, 1fr); }
+      .pane { min-height: 0; }
+      .task-list { max-height: 38vh; }
+      .tab-panel { max-height: 52vh; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="shell masthead">
+      <div class="brand">
+        <h1>__APP_NAME__</h1>
+        <span id="connection" class="connection" role="status">Reconnecting</span>
+      </div>
+      <nav class="view-nav" aria-label="Dashboard">
+        <button id="nav-tasks" type="button" aria-controls="tasks-view" aria-current="page">Tasks</button>
+        <button id="nav-settings" type="button" aria-controls="settings-view">Settings</button>
+      </nav>
+      <div class="actions">
+        <button id="theme" type="button">Light mode</button>
+        <button id="quota" type="button" aria-haspopup="dialog">Quota</button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <div id="tasks-view">
+    <div class="toolbar">
+      <ul class="summary" aria-label="Task totals">
+        <li><strong class="running" id="count-running">0</strong>Running</li>
+        <li><strong class="completed" id="count-completed">0</strong>Completed</li>
+        <li><strong class="failed" id="count-failed">0</strong>Failed</li>
+        <li><strong class="warning" id="count-warning">0</strong>Warnings</li>
+      </ul>
+      <div class="filters">
+        <label>Agent <select id="agent"><option value="">All agents</option></select></label>
+        <label>Status <select id="status"><option value="">All states</option></select></label>
+      </div>
+    </div>
+    <div class="workspace">
+      <section class="pane" aria-labelledby="tasks-title">
+        <div class="pane-heading"><h2 id="tasks-title">Tasks</h2><span id="list-count" class="badge"></span></div>
+        <div id="task-list" class="task-list"><p class="empty">Loading tasks…</p></div>
+      </section>
+      <section class="pane" aria-labelledby="detail-title">
+        <div class="pane-heading"><h2 id="detail-title">Task details</h2><button id="cancel" class="cancel" type="button" hidden>Cancel</button></div>
+        <p id="feedback" role="status"></p>
+        <p id="no-selection" class="empty">Select a task to see its timeline, result, and metadata.</p>
+        <div id="detail" hidden>
+          <div class="tabs" role="tablist" aria-label="Task details">
+            <button id="tab-timeline" type="button" role="tab" aria-controls="panel-timeline" aria-selected="true">Timeline</button>
+            <button id="tab-result" type="button" role="tab" aria-controls="panel-result" aria-selected="false" tabindex="-1">Result</button>
+            <button id="tab-meta" type="button" role="tab" aria-controls="panel-meta" aria-selected="false" tabindex="-1">Meta</button>
+          </div>
+          <div id="panel-timeline" class="tab-panel" tabindex="0" role="tabpanel" aria-labelledby="tab-timeline"></div>
+          <div id="panel-result" class="tab-panel" tabindex="0" role="tabpanel" aria-labelledby="tab-result" hidden>
+            <button id="copy" type="button" disabled>Copy result</button><pre id="result"></pre>
+          </div>
+          <div id="panel-meta" class="tab-panel" tabindex="0" role="tabpanel" aria-labelledby="tab-meta" hidden><pre id="meta"></pre></div>
+        </div>
+      </section>
+    </div>
+    </div>
+    <section id="settings-view" aria-labelledby="settings-title" hidden>
+      <div class="settings-heading">
+        <div><h2 id="settings-title">Settings</h2><div id="config-path">config.json</div></div>
+        <div class="settings-actions">
+          <span id="settings-dirty" class="warning" role="status" hidden>Unsaved changes</span>
+          <button id="save-settings" type="button" disabled>Save Settings</button>
+          <button id="reload-settings" type="button">Reload</button>
+          <button id="reset-settings" type="button">Reset to Defaults</button>
+        </div>
+      </div>
+      <p id="settings-feedback" role="status"></p>
+      <section class="pane settings-pane" aria-label="Configuration editor">
+        <nav class="settings-nav" aria-label="Settings sections">
+          <button type="button" data-section="general" aria-pressed="true">General &amp; Watchdog</button>
+          <button type="button" data-section="roles" aria-pressed="false">Roles</button>
+          <button type="button" data-section="agents" aria-pressed="false">Agents &amp; Accounts</button>
+          <button type="button" data-section="adapters" aria-pressed="false">Custom Adapters</button>
+          <button type="button" data-section="raw" aria-pressed="false">Raw JSON</button>
+        </nav>
+        <fieldset id="settings-editor" aria-label="Settings fields"></fieldset>
+      </section>
+    </section>
+  </main>
+  <dialog id="reset-dialog" aria-labelledby="reset-title">
+    <form method="dialog">
+      <h2 id="reset-title">Reset to Defaults</h2>
+      <p>This replaces the saved settings and discards any unsaved changes.</p>
+      <label><input id="reset-import-codex" type="checkbox" checked> Import existing Codex accounts</label>
+      <div class="settings-actions"><button value="cancel" autofocus>Cancel</button><button value="reset">Reset Settings</button></div>
+    </form>
+  </dialog>
+  <dialog id="quota-dialog" aria-labelledby="quota-title">
+    <div class="pane-heading"><h2 id="quota-title">Account quota</h2><form method="dialog"><button>Close</button></form></div>
+    <div id="quota-content"></div>
+  </dialog>
+  <script>
+    const STATUS = __TASK_STATUSES__;
+    const EVENTS = __EVENT_TYPES__;
+    const $ = id => document.getElementById(id);
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const tasks = new Map();
+    const running = task => [STATUS.STARTING, STATUS.RUNNING].includes(task?.status);
+    const failed = task => [STATUS.FAILED, STATUS.LOST].includes(task?.status);
+    const warned = task => Boolean(task?.warningCount || task?.lastWarning);
+    const idOf = task => task.taskId ?? task.id;
+    const dateFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    let selected;
+    let detail;
+    let detailRequest;
+    let refreshTimer;
+    let agents = [];
+    let cancelling;
+    let loaded = false;
+    let theme = 'dark';
+
+    function node(tag, text, className) {
+      const element = document.createElement(tag);
+      if (text !== undefined) element.textContent = text;
+      if (className) element.className = className;
+      return element;
+    }
+
+    async function api(path, options) {
+      const response = await fetch(path, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+      return data;
+    }
+
+    function elapsed(task) {
+      const start = Date.parse(task.startedAt ?? task.runs?.at(-1)?.startedAt ?? task.createdAt);
+      if (!Number.isFinite(start)) return '—';
+      const end = Date.parse(task.completedAt) || (running(task) ? Date.now() : Date.parse(task.updatedAt)) || Date.now();
+      const seconds = Math.max(0, Math.floor((end - start) / 1000));
+      if (seconds < 60) return `${seconds}s`;
+      if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+      return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+    }
+
+    function progressFor(task) {
+      if (task.progress?.total > 0) return task.progress;
+      const match = /\[(?:(?:진행|progress)\s+)?(\d+)\s*\/\s*(\d+)\]\s*(.*)/i.exec(task.lastMessage ?? '');
+      return match && Number(match[2]) > 0 ? { current: Number(match[1]), total: Number(match[2]), label: match[3] } : null;
+    }
+
+    function taskCard(task) {
+      const id = idOf(task);
+      const card = node('button', undefined, 'task-card');
+      card.type = 'button';
+      card.dataset.taskId = id;
+      card.dataset.warning = warned(task);
+      card.setAttribute('aria-pressed', String(selected === id));
+      const heading = node('div', undefined, 'card-heading');
+      const kind = running(task) ? 'running' : failed(task) ? 'failed' : task.status === STATUS.COMPLETED ? 'completed' : '';
+      const name = node('strong', id);
+      name.title = id;
+      heading.append(name, node('span', task.status, `badge ${kind}`));
+      card.append(heading);
+      const chips = node('div', undefined, 'chips');
+      for (const value of [task.agent, task.role, task.account].filter(Boolean)) chips.append(node('span', value, 'chip'));
+      if (chips.childElementCount) card.append(chips);
+      const step = progressFor(task);
+      if (step) {
+        const label = `[${step.current}/${step.total}]${step.label ? ` ${step.label}` : ''}`;
+        const bar = node('progress');
+        bar.max = step.total;
+        bar.value = Math.max(0, Math.min(step.current, step.total));
+        bar.setAttribute('aria-label', label);
+        card.append(node('div', label, 'progress-label'), bar);
+      } else if (task.lastMessage) {
+        card.append(node('div', task.lastMessage, 'progress-label'));
+      }
+      const foot = node('div', undefined, 'task-foot');
+      const time = node('span', elapsed(task));
+      time.dataset.elapsed = id;
+      foot.append(time);
+      if (warned(task)) foot.append(node('span', `⚠ ${task.warningCount || 1}`, 'warning'));
+      card.append(foot);
+      card.addEventListener('click', () => selectTask(id));
+      return card;
+    }
+
+    function renderList() {
+      const all = Array.from(tasks.values());
+      $('count-running').textContent = all.filter(running).length;
+      $('count-completed').textContent = all.filter(task => task.status === STATUS.COMPLETED).length;
+      $('count-failed').textContent = all.filter(failed).length;
+      $('count-warning').textContent = all.filter(warned).length;
+      const agentFilter = $('agent').value;
+      const available = new Map(agents.map(agent => typeof agent === 'string' ? [agent, agent] : [agent.id, agent.displayName || agent.id]));
+      for (const task of all) if (task.agent && !available.has(task.agent)) available.set(task.agent, task.agent);
+      if (agentFilter && !available.has(agentFilter)) available.set(agentFilter, agentFilter);
+      $('agent').replaceChildren(new Option('All agents', ''), ...Array.from(available)
+        .sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => new Option(name, id)));
+      $('agent').value = agentFilter;
+      const statusFilter = $('status').value;
+      const visible = all.filter(task => (!agentFilter || task.agent === agentFilter) && (!statusFilter || task.status === statusFilter))
+        .sort((a, b) => Number(running(b)) - Number(running(a)) ||
+          (b.updatedAt ?? b.createdAt ?? '').localeCompare(a.updatedAt ?? a.createdAt ?? ''));
+      $('list-count').textContent = loaded ? `${visible.length} / ${all.length}` : '';
+      const list = $('task-list');
+      const focus = list.contains(document.activeElement) ? document.activeElement.dataset.taskId : undefined;
+      list.replaceChildren(...(visible.length ? visible.map(taskCard) : [
+        node('p', loaded ? (all.length ? 'No tasks match these filters.' : 'No tasks yet.') : 'Loading tasks…', 'empty')
+      ]));
+      if (focus) Array.from(list.children).find(card => card.dataset.taskId === focus)?.focus();
+    }
+
+    function renderDetail() {
+      const task = tasks.get(selected) ?? detail?.task;
+      $('detail-title').textContent = task ? idOf(task) : 'Task details';
+      $('no-selection').hidden = Boolean(task);
+      $('detail').hidden = !task;
+      $('cancel').hidden = !running(task);
+      $('cancel').disabled = cancelling === selected;
+      if (!task) return;
+      const events = detail?.events ?? [];
+      const panel = $('panel-timeline');
+      const stickToEnd = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 24;
+      const list = node('ol', undefined, 'timeline');
+      for (const event of events) {
+        const item = node('li', undefined, event.type === EVENTS.WARNING ? 'warning' : '');
+        const date = new Date(event.timestamp);
+        const time = node('time', Number.isFinite(+date) ? dateFormat.format(date) : '—');
+        if (Number.isFinite(+date)) time.dateTime = date.toISOString();
+        const message = event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? event.tool ?? '';
+        item.append(time, node('span', event.type, 'event-type'), node('span', message, 'event-message'));
+        list.append(item);
+      }
+      panel.replaceChildren(events.length ? list : node('p', detail ? 'No events yet.' : 'Loading timeline…', 'empty'));
+      if (stickToEnd) panel.scrollTop = panel.scrollHeight;
+      const result = detail?.result?.structuredOutput ?? detail?.result?.rawOutput;
+      let text = result == null ? '' : typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+      if (typeof result === 'string' && /^[\s]*[{\[]/.test(result)) {
+        try { text = JSON.stringify(JSON.parse(result), null, 2); } catch {}
+      }
+      $('result').textContent = text || 'No result yet.';
+      $('copy').disabled = result == null;
+      $('meta').textContent = JSON.stringify(task, null, 2);
+    }
+
+    async function loadDetail() {
+      if (!selected) return;
+      const id = selected;
+      detailRequest?.abort();
+      const controller = new AbortController();
+      detailRequest = controller;
+      try {
+        const value = await api(`/api/tasks/${encodeURIComponent(id)}`, { signal: controller.signal });
+        if (detailRequest === controller && selected === id) {
+          detail = value;
+          renderDetail();
+        }
+      } catch (error) {
+        if (error.name !== 'AbortError' && selected === id) $('feedback').textContent = error.message;
+      }
+    }
+
+    function scheduleDetail() {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(loadDetail, 60);
+    }
+
+    function selectTask(id) {
+      if (selected === id) return;
+      detailRequest?.abort();
+      selected = id;
+      detail = undefined;
+      $('feedback').textContent = '';
+      renderList();
+      renderDetail();
+      void loadDetail();
+    }
+
+    for (const [name, value] of Object.entries(STATUS)) {
+      $('status').append(new Option(name[0] + name.slice(1).toLowerCase(), value));
+    }
+    $('agent').addEventListener('change', renderList);
+    $('status').addEventListener('change', renderList);
+
+    const source = new EventSource('/api/events');
+    function connection(live) {
+      $('connection').dataset.live = live;
+      $('connection').textContent = live ? 'Live' : 'Reconnecting';
+    }
+    source.onerror = () => connection(false);
+    source.addEventListener('snapshot', event => {
+      tasks.clear();
+      for (const task of JSON.parse(event.data).tasks) tasks.set(idOf(task), task);
+      loaded = true;
+      connection(true);
+      if (!selected || !tasks.has(selected)) selectTask(tasks.keys().next().value);
+      renderList();
+      scheduleDetail();
+    });
+    source.addEventListener('tasks', event => {
+      const change = JSON.parse(event.data);
+      for (const id of change.removed) tasks.delete(id);
+      for (const task of change.tasks) tasks.set(idOf(task), task);
+      if (!selected || !tasks.has(selected)) selectTask(tasks.keys().next().value);
+      renderList();
+      if (change.tasks.some(task => idOf(task) === selected)) {
+        renderDetail();
+        scheduleDetail();
+      }
+    });
+    source.addEventListener('task_event', event => {
+      if (JSON.parse(event.data).taskId === selected) scheduleDetail();
+    });
+    setInterval(() => {
+      for (const element of document.querySelectorAll('[data-elapsed]')) {
+        const task = tasks.get(element.dataset.elapsed);
+        if (task && running(task)) element.textContent = elapsed(task);
+      }
+    }, 1000);
+
+    function activateTab(target) {
+      for (const tab of tabs) {
+        const active = tab === target;
+        tab.tabIndex = active ? 0 : -1;
+        tab.setAttribute('aria-selected', active);
+        $(tab.getAttribute('aria-controls')).hidden = !active;
+      }
+    }
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => activateTab(tab));
+      tab.addEventListener('keydown', event => {
+        const index = tabs.indexOf(tab);
+        const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
+          ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+        if (!Number.isInteger(next)) return;
+        event.preventDefault();
+        activateTab(tabs[next]);
+        tabs[next].focus();
+      });
+    }
+    $('copy').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText($('result').textContent);
+        $('feedback').textContent = 'Result copied.';
+      } catch {
+        $('feedback').textContent = 'Clipboard unavailable. Select the result to copy it.';
+      }
+    });
+    $('cancel').addEventListener('click', async () => {
+      const id = selected;
+      if (cancelling || !id || !confirm(`Cancel task ${id}?`)) return;
+      cancelling = id;
+      renderDetail();
+      try {
+        const data = await api(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+        if (data.task) tasks.set(id, data.task);
+        if (selected === id) $('feedback').textContent = data.cancelled ? 'Cancellation requested.' : 'Task is no longer running.';
+        renderList();
+      } catch (error) {
+        if (selected === id) $('feedback').textContent = error.message;
+      } finally {
+        cancelling = undefined;
+        renderDetail();
+        scheduleDetail();
+      }
+    });
+
+    function applyTheme() {
+      document.documentElement.dataset.theme = theme;
+      $('theme').textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+    }
+    try { if (localStorage.getItem('aic-theme') === 'light') theme = 'light'; } catch {}
+    applyTheme();
+    $('theme').addEventListener('click', () => {
+      theme = theme === 'dark' ? 'light' : 'dark';
+      applyTheme();
+      try { localStorage.setItem('aic-theme', theme); } catch {}
+    });
+
+    function showQuota(payload) {
+      const content = $('quota-content');
+      content.replaceChildren();
+      const summaries = Array.isArray(payload) ? payload : Object.entries(payload ?? {}).map(([agentId, value]) => ({ agentId, ...value }));
+      for (const summary of summaries.filter(Boolean)) {
+        const section = node('section', undefined, 'quota');
+        section.append(node('h3', summary.agentId ?? summary.agent ?? 'Quota'));
+        const accounts = summary.accounts ?? summary.usage ?? (summary.account ? [summary] : []);
+        const rows = Array.isArray(accounts) ? accounts : Object.entries(accounts).map(([account, value]) => ({ account, ...value }));
+        for (const account of rows) {
+          const list = node('dl');
+          list.append(node('dt', account.account ?? account.alias ?? 'Account'), node('dd', ''),
+            node('dt', '5-hour remaining'), node('dd', account.fiveHourRemaining == null ? '—' : `${account.fiveHourRemaining}%`),
+            node('dt', 'Weekly remaining'), node('dd', account.weeklyRemaining == null ? '—' : `${account.weeklyRemaining}%`));
+          section.append(list);
+        }
+        if (!rows.length) section.append(node('p', 'No account quota available.', 'badge'));
+        content.append(section);
+      }
+      if (!content.childElementCount) content.append(node('p', 'No account quota available.', 'empty'));
+    }
+    let quotaRequest = 0;
+    async function refreshQuota() {
+      const request = ++quotaRequest;
+      $('quota-content').replaceChildren(node('p', 'Loading quota…', 'empty'));
+      try {
+        const { quotas } = await api('/api/quota');
+        if (request === quotaRequest) showQuota(quotas);
+      } catch (error) {
+        if (request === quotaRequest) $('quota-content').replaceChildren(node('p', error.message, 'empty'));
+      }
+    }
+    $('quota').addEventListener('click', () => {
+      $('quota-dialog').showModal();
+      void refreshQuota();
+    });
+
+    const editor = $('settings-editor');
+    const sectionButtons = Array.from(document.querySelectorAll('.settings-nav button'));
+    let settingsMeta;
+    let settingsDraft;
+    let settingsBaseline;
+    let section = 'general';
+    let selectedRole;
+    let selectedAgent;
+    let selectedAdapter;
+    let agentRequest = 0;
+    let settingsBusy = false;
+    let rawEdited = false;
+
+    const ownValue = (map, key) => map && Object.hasOwn(map, key) ? map[key] : undefined;
+    function setEntry(map, key, value) {
+      Object.defineProperty(map, key, { value, writable: true, enumerable: true, configurable: true });
+    }
+
+    function settingsMessage(message, error = false) {
+      $('settings-feedback').textContent = message;
+      $('settings-feedback').className = error ? 'failed' : 'completed';
+    }
+
+    function confirmUnload(event) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+
+    function updateSettingsActions() {
+      const invalid = Boolean(editor.querySelector(':invalid'));
+      const dirty = settingsDraft && (rawEdited || invalid || JSON.stringify(settingsDraft) !== settingsBaseline);
+      $('settings-dirty').hidden = !dirty;
+      $('save-settings').disabled = !settingsDraft || settingsBusy || (!dirty && settingsMeta.exists);
+      $('reload-settings').disabled = settingsBusy;
+      $('reset-settings').disabled = settingsBusy;
+      editor.disabled = settingsBusy;
+      for (const button of sectionButtons) button.disabled = !settingsDraft || settingsBusy;
+      if (dirty) window.addEventListener('beforeunload', confirmUnload);
+      else window.removeEventListener('beforeunload', confirmUnload);
+    }
+
+    function configRequest(route, method, body) {
+      return api('/api/config' + route, {
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+      });
+    }
+
+    async function settingsOperation(operation) {
+      if (settingsBusy) return;
+      settingsBusy = true;
+      updateSettingsActions();
+      try {
+        await operation();
+      } catch (error) {
+        settingsMessage(error.message, true);
+        if (section === 'raw' && $('raw-feedback')) $('raw-feedback').textContent = error.message;
+      } finally {
+        settingsBusy = false;
+        updateSettingsActions();
+      }
+    }
+
+    function receiveSettings(meta) {
+      settingsMeta = meta;
+      settingsDraft = structuredClone(meta.config);
+      settingsBaseline = JSON.stringify(settingsDraft);
+      rawEdited = false;
+      $('config-path').textContent = meta.configPath;
+      renderSettings();
+    }
+
+    function loadSettings() {
+      return settingsOperation(async () => {
+        settingsMessage('Loading settings…');
+        receiveSettings(await api('/api/config'));
+        settingsMessage('Settings loaded.');
+      });
+    }
+
+    function syncDashboardView() {
+      const showSettings = location.hash === '#settings';
+      $('settings-view').hidden = !showSettings;
+      $('tasks-view').hidden = showSettings;
+      $(showSettings ? 'nav-settings' : 'nav-tasks').setAttribute('aria-current', 'page');
+      $(showSettings ? 'nav-tasks' : 'nav-settings').removeAttribute('aria-current');
+      if (showSettings && !settingsMeta && !settingsBusy) void loadSettings();
+    }
+
+    function action(label, click, className) {
+      const button = node('button', label, className);
+      button.type = 'button';
+      button.addEventListener('click', click);
+      return button;
+    }
+
+    function field(parent, label, value, onInput, options = {}) {
+      const group = node('label', label, 'setting-field' + (options.wide ? ' wide' : ''));
+      const control = node(options.choices ? 'select' : options.rows ? 'textarea' : 'input');
+      if (options.choices) {
+        const choices = options.choices.map(choice => typeof choice === 'string' ? [choice, choice] : choice);
+        if (value != null && !choices.some(([key]) => key === value)) choices.push([value, value]);
+        for (const [key, text] of choices) control.add(new Option(text, key));
+      } else if (options.rows) {
+        control.rows = options.rows;
+      } else {
+        control.type = options.type ?? 'text';
+        if (options.type === 'number') {
+          control.min = '0';
+          control.step = options.step ?? '1';
+          control.max = options.max ?? '';
+        }
+      }
+      control.value = value ?? '';
+      control.required = Boolean(options.required);
+      group.append(control);
+      const hint = options.hint ? node('small', options.hint(control.value)) : null;
+      if (hint) group.append(hint);
+      parent.append(group);
+      control.addEventListener('input', () => {
+        control.setCustomValidity('');
+        try {
+          if (control.validity.valid) onInput(control.value);
+        } catch (error) {
+          control.setCustomValidity(error.message);
+        }
+        if (hint) hint.textContent = options.hint(control.value);
+        updateSettingsActions();
+      });
+      return control;
+    }
+
+    function canLeaveEditor() {
+      const invalid = editor.querySelector(':invalid');
+      if (invalid) invalid.reportValidity();
+      return !invalid;
+    }
+
+    const nullable = value => value === '' ? null : value;
+    const inherited = choices => [['', 'Use default'], ...choices];
+
+    function generalSettings() {
+      const grid = node('div', undefined, 'settings-grid');
+      const { defaults, options } = settingsMeta;
+      field(grid, 'Default agent', settingsDraft.defaultAgent ?? defaults.defaultAgent,
+        value => { settingsDraft.defaultAgent = value; }, { required: true }).setAttribute('list', 'settings-agent-ids');
+      field(grid, 'Default sandbox', settingsDraft.defaultSandbox ?? defaults.defaultSandbox,
+        value => { settingsDraft.defaultSandbox = value; }, { choices: options.sandboxModes });
+      const watchdog = node('div', undefined, 'settings-grid');
+      for (const [label, key] of [
+        ['Inactivity', 'inactivityMs'], ['Initial report', 'initialReportMs'], ['No report', 'noReportMs'],
+        ['Repeat warning', 'repeatMs'], ['Exit grace', 'exitGraceMs'], ['Silence timeout', 'silenceTimeoutMs']
+      ]) {
+        field(watchdog, label + ' (ms)', settingsDraft.watchdog?.[key] ?? defaults.watchdog[key], value => {
+          (settingsDraft.watchdog ??= {})[key] = Number(value);
+        }, {
+          type: 'number', max: Number.MAX_SAFE_INTEGER, required: true,
+          hint: value => value === '' ? '' : Number(value) < 60_000 ? `${Number(value) / 1000} sec`
+            : `${Math.floor(Number(value) / 60_000)} min ${Number(value) % 60_000 / 1000} sec`
+        });
+      }
+      const agentIds = node('datalist');
+      agentIds.id = 'settings-agent-ids';
+      editor.append(grid, agentIds, node('div', undefined, 'settings-heading'), watchdog);
+      watchdog.previousElementSibling.append(node('h3', 'Watchdog'));
+      updateSettingsAgents();
+    }
+
+    function nextName(base, taken) {
+      let name = base;
+      for (let n = 2; taken(name); n++) name = base + '-' + n;
+      return name;
+    }
+
+    function selectItem(label, entries, current, change, add) {
+      const bar = node('div', undefined, 'settings-heading settings-item-bar');
+      const labelNode = node('label', label);
+      const select = node('select');
+      for (const [key, text] of entries) select.add(new Option(text, key));
+      if (current !== undefined) select.value = current;
+      select.disabled = !entries.length;
+      let previousOption;
+      select.addEventListener('focus', () => { previousOption = select.selectedOptions[0]; });
+      select.addEventListener('change', () => {
+        if (canLeaveEditor()) change(select.value);
+        else select.value = previousOption?.value ?? current ?? '';
+      });
+      labelNode.append(select);
+      bar.append(labelNode);
+      if (add) bar.append(add);
+      editor.append(bar);
+      return select;
+    }
+
+    function renameEntry(map, key, nextKey) {
+      if (!nextKey) throw new Error('Enter a name.');
+      if (key === nextKey) return;
+      if (Object.hasOwn(map, nextKey)) throw new Error('This name is already in use.');
+      setEntry(map, nextKey, map[key]);
+      delete map[key];
+    }
+
+    function roleSettings() {
+      const roles = settingsDraft.roles ?? {};
+      const names = Object.keys(roles).filter(name => roles[name] !== null);
+      if (!names.includes(selectedRole)) selectedRole = names[0];
+      const add = action('+ Add Role', () => {
+        if (!canLeaveEditor()) return;
+        settingsDraft.roles ??= roles;
+        selectedRole = nextName('new-role', name => Object.hasOwn(roles, name));
+        setEntry(roles, selectedRole, {});
+        renderSettings();
+        editor.querySelector('input').select();
+      });
+      const picker = selectItem('Role', names.map(name => [name, name]), selectedRole,
+        name => { selectedRole = name; renderSettings(); }, add);
+      const role = ownValue(roles, selectedRole);
+      if (!role) {
+        editor.append(node('p', 'No roles configured.', 'empty'));
+        return;
+      }
+      const grid = node('div', undefined, 'settings-grid');
+      field(grid, 'Name', selectedRole, value => {
+        const name = value.trim();
+        renameEntry(roles, selectedRole, name);
+        selectedRole = name;
+        picker.selectedOptions[0].value = name;
+        picker.selectedOptions[0].textContent = name;
+      }, { required: true });
+      for (const [label, key] of [['Description', 'description'], ['Agent', 'agent'], ['Model', 'model']]) {
+        field(grid, label, role[key], value => { role[key] = nullable(value); });
+      }
+      const defaultRole = ownValue(settingsMeta.defaults.roles, selectedRole);
+      for (const [label, key, choices] of [
+        ['Effort', 'effort', settingsMeta.options.validEfforts], ['Sandbox', 'sandbox', settingsMeta.options.sandboxModes]
+      ]) {
+        field(grid, label, role[key] ?? defaultRole?.[key], value => {
+          if (value) role[key] = value;
+          else delete role[key];
+        }, { choices: defaultRole?.[key] ? choices : inherited(choices) });
+      }
+      const schema = field(grid, 'Schema', role.schema, value => { role.schema = nullable(value); },
+        { hint: () => 'Choose a preset or enter a JSON Schema path.' });
+      schema.setAttribute('list', 'schema-presets');
+      const presets = node('datalist');
+      presets.id = 'schema-presets';
+      presets.append(...settingsMeta.options.schemaPresets.map(value => new Option(value, value)));
+      field(grid, 'Quota cost (5h %)', role.quotaCost5h, value => {
+        role.quotaCost5h = value === '' ? null : Number(value);
+      }, { type: 'number', step: 'any' });
+      field(grid, 'Instructions', role.instructions, value => { role.instructions = nullable(value); }, { rows: 5, wide: true });
+      const actions = node('div', undefined, 'settings-heading');
+      actions.append(action('Delete Role', () => {
+        delete roles[selectedRole];
+        renderSettings();
+      }, 'cancel'));
+      editor.append(grid, presets, actions);
+    }
+
+    function agentInfo() {
+      return new Map(agents.map(agent => typeof agent === 'string' ? [agent, { id: agent }] : [agent.id, agent]));
+    }
+
+    function agentEntries(info = agentInfo()) {
+      const ids = new Set([...info.keys(), ...Object.keys(settingsDraft.agents ?? {})]);
+      return [...ids].sort().map(id => [id, info.get(id)?.displayName || id]);
+    }
+
+    function updateSettingsAgents() {
+      if (!settingsDraft) return;
+      const info = agentInfo();
+      const entries = agentEntries(info);
+      $('settings-agent-ids')?.replaceChildren(...entries.map(([id]) => new Option(id, id)));
+      const picker = $('settings-agent-picker');
+      if (!picker) return;
+      picker.replaceChildren(...entries.map(([id, label]) => new Option(label, id)));
+      picker.value = selectedAgent ?? '';
+      const badge = $('settings-agent-status');
+      const status = info.get(selectedAgent);
+      badge.textContent = status?.available === undefined ? 'Availability unknown' : status.available ? 'Available' : 'Unavailable';
+      badge.className = 'badge' + (status?.available === undefined ? '' : status.available ? ' completed' : ' failed');
+      badge.title = status?.reason ?? '';
+    }
+
+    async function refreshAgents() {
+      const request = ++agentRequest;
+      try {
+        const data = await api('/api/agents');
+        if (request !== agentRequest) return;
+        agents = data.agents;
+        renderList();
+        if (section === 'agents' && selectedAgent === undefined && !settingsBusy) renderSettings();
+        else updateSettingsAgents();
+      } catch {
+        // Configured agents and historical task agents are usable while availability is unknown.
+      }
+    }
+
+    function jsonArray(value) {
+      let array;
+      try { array = JSON.parse(value); } catch {}
+      if (!Array.isArray(array) || !array.every(part => typeof part === 'string')) {
+        throw new Error('Enter a JSON array of strings.');
+      }
+      return array;
+    }
+
+    function accountInput(label, value, change) {
+      const input = node('input');
+      input.setAttribute('aria-label', label);
+      input.value = value ?? '';
+      input.addEventListener('input', () => {
+        input.setCustomValidity('');
+        try { change(input.value); }
+        catch (error) { input.setCustomValidity(error.message); }
+        updateSettingsActions();
+      });
+      return input;
+    }
+
+    function accountTable(agent, edit) {
+      const accounts = agent.accounts ?? {};
+      const heading = node('div', undefined, 'settings-heading');
+      heading.append(node('h3', 'Accounts'), action('+ Add Account', () => {
+        if (!canLeaveEditor()) return;
+        edit('accounts', accounts);
+        const alias = nextName('new-account', name => Object.hasOwn(accounts, name));
+        setEntry(accounts, alias, '');
+        renderSettings();
+        Array.from(editor.querySelectorAll('[aria-label="Account alias"]')).at(-1)?.select();
+      }));
+      editor.append(heading);
+      const aliases = Object.keys(accounts).filter(alias => accounts[alias] !== null);
+      if (!aliases.length) {
+        editor.append(node('p', 'No accounts configured.', 'empty'));
+        return;
+      }
+      const table = node('table', undefined, 'accounts');
+      table.setAttribute('aria-label', 'Accounts');
+      const header = table.createTHead().insertRow();
+      header.append(node('th', 'Alias', 'account-alias'), node('th', 'Home path'), node('th', 'Actions', 'account-action'));
+      const rows = table.createTBody();
+      for (const original of aliases) {
+        let key = original;
+        const row = rows.insertRow();
+        row.insertCell().append(accountInput('Account alias', key, value => {
+          const alias = value.trim();
+          renameEntry(accounts, key, alias);
+          key = alias;
+        }));
+        const account = accounts[key];
+        row.insertCell().append(accountInput('Account home path', typeof account === 'string' ? account : account.home, value => {
+          setEntry(accounts, key, typeof account === 'string' ? value : { ...account, home: value });
+        }));
+        row.insertCell().append(action('Delete', () => {
+          delete accounts[key];
+          renderSettings();
+        }, 'cancel'));
+      }
+      editor.append(table);
+    }
+
+    function agentSettings() {
+      const entries = agentEntries();
+      if (!entries.some(([id]) => id === selectedAgent)) selectedAgent = entries[0]?.[0];
+      if (selectedAgent === undefined) {
+        editor.append(node('p', 'No agents available.', 'empty'));
+        return;
+      }
+      const picker = selectItem('Agent', entries, selectedAgent, id => { selectedAgent = id; renderSettings(); });
+      picker.id = 'settings-agent-picker';
+      const badge = node('span');
+      badge.id = 'settings-agent-status';
+      picker.parentElement.parentElement.append(badge);
+      updateSettingsAgents();
+      const agent = ownValue(settingsDraft.agents, selectedAgent) ?? {};
+      const edit = (key, value) => {
+        setEntry(settingsDraft.agents ??= {}, selectedAgent, agent);
+        agent[key] = value;
+      };
+      const grid = node('div', undefined, 'settings-grid');
+      field(grid, 'Default model', agent.defaultModel, value => edit('defaultModel', nullable(value)));
+      field(grid, 'Default effort', agent.defaultEffort, value => edit('defaultEffort', nullable(value)),
+        { choices: inherited(settingsMeta.options.validEfforts) });
+      field(grid, 'Default sandbox', agent.defaultSandbox, value => {
+        if (value) edit('defaultSandbox', value);
+        else delete agent.defaultSandbox;
+      }, { choices: inherited(settingsMeta.options.sandboxModes) });
+      field(grid, 'Quota command', Array.isArray(agent.quotaCommand) ? JSON.stringify(agent.quotaCommand) : agent.quotaCommand, value => {
+        const command = value.trim();
+        edit('quotaCommand', command.startsWith('[') ? jsonArray(command) : nullable(command));
+      }, { wide: true, hint: () => 'Enter a command string or a JSON array starting with the executable.' });
+      editor.append(grid);
+      accountTable(agent, edit);
+    }
+
+    function adapterId(key, adapter, list) {
+      return list ? adapter.id : adapter.id ?? key;
+    }
+
+    function adapterSettings() {
+      const adapters = settingsDraft.customAdapters ?? [];
+      const list = Array.isArray(adapters);
+      const entries = Object.entries(adapters);
+      if (!entries.some(([key]) => key === selectedAdapter)) selectedAdapter = entries[0]?.[0];
+      const add = action('+ Add Adapter', () => {
+        if (!canLeaveEditor()) return;
+        const id = nextName('new-adapter', name => entries.some(([key, adapter]) => key === name || adapterId(key, adapter, list) === name));
+        const definition = { id, type: 'cli', command: '' };
+        if (list) {
+          selectedAdapter = String(adapters.push(definition) - 1);
+        } else {
+          setEntry(adapters, id, definition);
+          selectedAdapter = id;
+        }
+        settingsDraft.customAdapters = adapters;
+        renderSettings();
+        editor.querySelector('input').select();
+      });
+      const picker = selectItem('Adapter', entries.map(([key, adapter]) => [key, adapterId(key, adapter, list)]), selectedAdapter,
+        key => { selectedAdapter = key; renderSettings(); }, add);
+      const adapter = ownValue(adapters, selectedAdapter);
+      if (!adapter) {
+        editor.append(node('p', 'No inline adapters configured.', 'empty'));
+        if (settingsMeta.adaptersDir) editor.append(node('p', settingsMeta.adaptersDir, 'empty'));
+        return;
+      }
+      const grid = node('div', undefined, 'settings-grid');
+      field(grid, 'ID', adapterId(selectedAdapter, adapter, list), value => {
+        const id = value.trim();
+        if (!id) throw new Error('Enter an adapter ID.');
+        if (entries.some(([key, other]) => key !== selectedAdapter && adapterId(key, other, list) === id)) {
+          throw new Error('This adapter ID is already in use.');
+        }
+        adapter.id = id;
+        picker.selectedOptions[0].textContent = id;
+      }, { required: true });
+      field(grid, 'Display name', adapter.displayName, value => {
+        if (value.trim()) adapter.displayName = value;
+        else delete adapter.displayName;
+      });
+      field(grid, 'Type', adapter.type, value => {
+        adapter.type = value;
+        showAdapterFields();
+      }, { choices: ['cli', 'acp'], required: true });
+      field(grid, 'Command', adapter.command, value => {
+        if (!value.trim()) throw new Error('Enter an executable command.');
+        adapter.command = value;
+      }, { required: true });
+      const arrayField = (label, key, hint) => field(grid, label, adapter[key] && JSON.stringify(adapter[key]), value => {
+        if (value.trim()) adapter[key] = jsonArray(value);
+        else delete adapter[key];
+      }, { hint: () => hint });
+      arrayField('Arguments', 'args', 'Enter a JSON array of argument strings.');
+      const outputFormat = field(grid, 'Output format', adapter.outputFormat ?? 'text', value => {
+        adapter.outputFormat = value;
+      }, { choices: ['text', 'json', 'ndjson'] });
+      const resumeArgs = arrayField('Resume arguments', 'resumeArgs',
+        'A JSON array appended when resuming. Use {{sessionId}} for the session ID.');
+      const resume = field(grid, 'Resume sessions', String(adapter.resume ?? true), value => {
+        adapter.resume = value === 'true';
+      }, { choices: [['true', 'Enabled'], ['false', 'Disabled']] });
+      function showAdapterFields() {
+        for (const [control, type] of [[outputFormat, 'cli'], [resumeArgs, 'cli'], [resume, 'acp']]) {
+          control.parentElement.hidden = control.disabled = adapter.type !== type;
+        }
+      }
+      showAdapterFields();
+      const modes = settingsMeta.options.sandboxModes;
+      field(grid, 'Sandbox modes', JSON.stringify(adapter.sandboxModes ?? modes), value => {
+        const selected = jsonArray(value);
+        if (!selected.every(mode => modes.includes(mode))) throw new Error('Use only ' + modes.join(', ') + '.');
+        adapter.sandboxModes = selected;
+      }, { wide: true, required: true, hint: () => 'Enter a JSON array with the supported sandbox modes.' });
+      const actions = node('div', undefined, 'settings-heading');
+      actions.append(action('Delete Adapter', () => {
+        if (list) adapters.splice(Number(selectedAdapter), 1);
+        else delete adapters[selectedAdapter];
+        renderSettings();
+      }, 'cancel'));
+      editor.append(grid, actions);
+    }
+
+    function rawSettings() {
+      const input = field(editor, 'Configuration JSON', JSON.stringify(settingsDraft, null, 2), () => {
+        rawEdited = true;
+        $('raw-feedback').textContent = '';
+      }, { rows: 20 });
+      input.id = 'raw-json';
+      input.spellcheck = false;
+      const actions = node('div', undefined, 'settings-heading');
+      actions.append(action('Apply JSON', () => settingsOperation(async () => {
+        const config = JSON.parse(input.value);
+        await configRequest('/validate', 'POST', { config });
+        settingsDraft = config;
+        rawEdited = false;
+        input.value = JSON.stringify(config, null, 2);
+        $('raw-feedback').textContent = 'JSON applied to the draft.';
+        settingsMessage('');
+      })), action('Discard JSON edits', () => {
+        rawEdited = false;
+        renderSettings();
+      }));
+      const feedback = node('p');
+      feedback.id = 'raw-feedback';
+      feedback.setAttribute('role', 'status');
+      editor.append(actions, feedback);
+    }
+
+    function renderSettings() {
+      editor.replaceChildren();
+      if (settingsDraft) {
+        const render = { general: generalSettings, roles: roleSettings, agents: agentSettings, adapters: adapterSettings, raw: rawSettings };
+        render[section]();
+      }
+      for (const button of sectionButtons) button.setAttribute('aria-pressed', String(button.dataset.section === section));
+      updateSettingsActions();
+    }
+
+    for (const button of sectionButtons) button.addEventListener('click', () => {
+      if (section === button.dataset.section || !canLeaveEditor()) return;
+      if (rawEdited) {
+        $('raw-feedback').textContent = 'Apply or discard the JSON edits before switching sections.';
+        return;
+      }
+      section = button.dataset.section;
+      settingsMessage('');
+      renderSettings();
+    });
+
+    function refreshSettingsDependents() {
+      void refreshAgents();
+      if ($('quota-dialog').open) void refreshQuota();
+    }
+
+    $('save-settings').addEventListener('click', () => {
+      if (!canLeaveEditor()) return;
+      void settingsOperation(async () => {
+        const config = rawEdited ? JSON.parse($('raw-json').value) : settingsDraft;
+        receiveSettings(await configRequest('', 'PUT', { config }));
+        settingsMessage('Settings saved.');
+        refreshSettingsDependents();
+      });
+    });
+    $('reload-settings').addEventListener('click', () => {
+      if ($('settings-dirty').hidden || confirm('Discard unsaved changes and reload settings?')) void loadSettings();
+    });
+    $('reset-settings').addEventListener('click', () => {
+      $('reset-import-codex').checked = true;
+      $('reset-dialog').returnValue = '';
+      $('reset-dialog').showModal();
+    });
+    $('reset-dialog').addEventListener('close', () => {
+      if ($('reset-dialog').returnValue !== 'reset') return;
+      void settingsOperation(async () => {
+        receiveSettings(await configRequest('/reset', 'POST', { importCodex: $('reset-import-codex').checked }));
+        settingsMessage('Settings reset to defaults.');
+        refreshSettingsDependents();
+      });
+    });
+    $('nav-tasks').addEventListener('click', () => { location.hash = ''; });
+    $('nav-settings').addEventListener('click', () => { location.hash = 'settings'; });
+    window.addEventListener('hashchange', syncDashboardView);
+    renderSettings();
+    syncDashboardView();
+    void refreshAgents();
+  </script>
+</body>
+</html>
