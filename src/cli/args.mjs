@@ -1,10 +1,10 @@
 import { TASK_STATUS } from '../contracts.mjs';
 
-const runOptions = 'agent role model effort prompt-file detach cwd sandbox write danger schema account pool exclude exclude-orchestrator no-protocol json';
+const executionOptions = 'agent role model effort detach cwd sandbox write danger schema account pool exclude exclude-orchestrator no-protocol json';
 
 export const commands = {
-  run: ['[prompt...]', `${runOptions} owner dry-run`, 'Start an agent task (blocking, or background with -d).', 0, Infinity],
-  resume: ['<taskId> [prompt...]', runOptions, 'Send a follow-up prompt to an existing task/session.', 1, Infinity],
+  run: ['[prompt...]', `${executionOptions} prompt-file owner dry-run`, 'Start an agent task (blocking, or background with -d).', 0, Infinity],
+  resume: ['<taskId>', executionOptions, 'Continue an existing task.', 1, 1],
   ps: ['', 'running all status agent cwd owner limit json', 'List tasks with status filters.', 0, 0],
   show: ['<taskId>', 'json', 'Show task metadata, recent events, and result.', 1, 1],
   logs: ['<taskId>', 'follow raw', 'Read or follow task logs.', 1, 1],
@@ -17,6 +17,7 @@ export const commands = {
   roles: ['', 'json', 'List configured roles.', 0, 0],
   agents: ['', 'json', 'List registered agents and availability.', 0, 0],
   accounts: ['[agent]', 'json', 'List configured accounts per agent.', 0, 1],
+  shell: ['<agent> <account>', '', 'Open an interactive shell for a registered CLI account.', 2, 2],
   quota: ['[agent]', 'json', 'Show remaining account quota and activity.', 0, 1],
   gc: ['', 'json', 'Mark tasks with missing workers as lost.', 0, 0],
   init: ['', 'no-import-codex force json', 'Create default config, roles, and accounts files.', 0, 0],

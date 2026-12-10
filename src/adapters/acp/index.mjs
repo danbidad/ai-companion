@@ -2,6 +2,7 @@ import path from 'node:path';
 import { SANDBOX_MODES } from '../../contracts.mjs';
 import { checkBinaryAvailability, classifyCommonFailure, resolveBinary } from '../common.mjs';
 import { executeAcp } from './client.mjs';
+import { createCommandCodeQuotaProvider } from './command-code-quota.mjs';
 
 function resolveFallback(command, options) {
   if (!command) return null;
@@ -42,9 +43,12 @@ export function createAcpAdapter({
   };
 }
 
-export const createCommandCodeAdapter = () => createAcpAdapter({
-  id: 'command-code', displayName: 'Command Code', command: 'command-code', fallbackCommand: 'cmd',
-  args: ['acp'], versionArgs: ['--version', '--no-auto-update']
+export const createCommandCodeAdapter = () => ({
+  ...createAcpAdapter({
+    id: 'command-code', displayName: 'Command Code', command: 'command-code', fallbackCommand: 'cmd',
+    args: ['acp'], versionArgs: ['--version', '--no-auto-update']
+  }),
+  quotaProvider: createCommandCodeQuotaProvider()
 });
 export const createCopilotAdapter = () => createAcpAdapter({
   id: 'copilot', displayName: 'GitHub Copilot', command: 'copilot', args: ['--acp']

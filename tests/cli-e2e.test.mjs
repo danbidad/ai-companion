@@ -27,11 +27,11 @@ function killProcessTree(pid) {
   }
 }
 
-function runProcess(command, args, { homeDir, input, timeoutMs = 15_000, children } = {}) {
+function runProcess(command, args, { homeDir, input, timeoutMs = 15_000, children, env = {} } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: path.dirname(BIN_PATH),
-      env: { ...process.env, AI_COMPANION_HOME: homeDir },
+      env: { ...process.env, ...env, AI_COMPANION_HOME: homeDir },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true
     });
@@ -72,6 +72,24 @@ async function cliJson(homeDir, args, options) {
     throw new Error(`Expected JSON from aic ${args.join(' ')}; got:\n${stdout}`, { cause: error });
   }
 }
+
+test('account shell applies the selected profile and returns the shell exit code', async t => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'aic-shell-'));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+  const profile = path.join(homeDir, 'worker profile');
+  await writeFile(path.join(homeDir, 'accounts.json'), JSON.stringify({ codex: { worker: { home: profile } } }));
+  const windows = process.platform === 'win32';
+  const input = windows ? '[Console]::WriteLine($env:CODEX_HOME)\r\nexit 7\r\n' : 'printf "%s\\n" "$CODEX_HOME"\nexit 7\n';
+  const result = await runProcess(process.execPath, [BIN_PATH, 'shell', 'codex', 'worker'], {
+    homeDir, input, env: { CODEX_HOME: 'inherited-profile', SHELL: '/bin/sh' }
+  });
+  assert.equal(result.code, 7, result.stderr);
+  assert.ok(result.stdout.includes(profile), result.stdout);
+
+  const missing = await runProcess(process.execPath, [BIN_PATH, 'shell', 'codex', 'missing'], { homeDir });
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /Unknown account 'missing' for 'codex'/);
+});
 
 async function readCalls(homeDir) {
   try {
@@ -234,7 +252,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
     '    async checkAvailability() { return { available: true, version: "local fixture" }; },',
     '    async execute(ctx) {',
     '      const match = /MOCK_MODE:([a-z-]+)/.exec(ctx.prompt);',
-    '      const mode = match?.[1] ?? "repair-turn";',
+    '      const mode = ctx.prompt.includes("Continue the existing task.") ? "resume" : match?.[1] ?? "repair-turn";',
     '      const call = { taskId: ctx.taskId, runNumber: ctx.runNumber, mode, model: ctx.model, sandbox: ctx.sandbox, cwd: ctx.cwd, sessionId: ctx.sessionId, prompt: ctx.prompt };',
     '      fs.appendFileSync(path.join(homeDir, "mjs-calls.jsonl"), JSON.stringify(call) + "\\n");',
     '      ctx.logRaw?.(`mock-mjs:${mode}:run${ctx.runNumber}`);',
@@ -320,7 +338,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.match(repairCalls[1].prompt, /Repair the previous response/);
 
   const resumed = await cliJson(homeDir, [
-    'resume', foreground.task.taskId, 'MOCK_MODE:resume', '--json'
+    'resume', foreground.task.taskId, '--json'
   ], { children });
   assert.equal(resumed.task.runCount, 2);
   assert.equal(resumed.task.agent, 'mock-mjs');
@@ -412,6 +430,14 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.equal(cancelled.taskId, toCancel.taskId);
   assert.equal(cancelled.status, 'cancelled');
   workerPids.delete(toCancel.pid);
+
+  const restarted = await cliJson(homeDir, ['resume', toCancel.taskId, '--json'], { children });
+  assert.equal(restarted.result.status, 'completed');
+  const restartCall = (await readCalls(homeDir)).find(call => call.taskId === toCancel.taskId && call.runNumber === 2);
+  assert.ok(restartCall, 'resume invokes the worker after cancellation');
+  assert.equal(restartCall.sessionId, null);
+  assert.match(restartCall.prompt, /Verify the outcome of any interrupted operation/);
+  assert.match(restartCall.prompt, /Original task request:\nMOCK_MODE:cancel/);
 
   // Kill one intentionally stuck detached worker so CLI gc reaps it as lost.
   const abandoned = await cliJson(homeDir, [

@@ -20,7 +20,9 @@ function validateAdapter(adapter) {
     || !['native', 'prompt-enforced'].includes(caps?.structuredOutput)
     || !Array.isArray(caps?.sandboxModes) || !caps.sandboxModes.every(mode => SANDBOX_MODES.includes(mode))
     || (adapter.quotaProvider !== undefined && (
-      typeof adapter.quotaProvider?.readServerUsageAsync !== 'function' || typeof adapter.quotaProvider?.readAccountUsage !== 'function'
+      (adapter.quotaProvider?.readServerUsageAsync !== undefined
+        && typeof adapter.quotaProvider.readServerUsageAsync !== 'function')
+      || typeof adapter.quotaProvider?.readAccountUsage !== 'function'
     ))) {
     throw new TypeError('Adapter does not implement the AgentAdapter contract');
   }

@@ -93,15 +93,15 @@ export const commandDocs = {
   resume: {
     group: 'run',
     details: [
-      'Sends a follow-up prompt to an existing task, reusing its agent session when the adapter supports resume.',
+      'Continues the original task, reusing its agent session when the adapter supports resume.',
       'The previous agent, account, model, effort, sandbox, cwd, schema, and role are reused unless overridden.',
       'Changing --agent or --account (or rerouting with --pool/--exclude) starts a fresh agent session.',
       'Works on finished tasks too; each resume adds a new run (#2, #3, ...) to the same task ID.'
     ],
     examples: [
-      ['aic resume TASK_ID "Also document the config precedence"', 'Follow-up in the same session'],
-      ['aic resume -d TASK_ID "Fix the failing test you found"', 'Continue in the background'],
-      ['aic resume TASK_ID -m gpt-6.2-sol -e high "Try again more carefully"', 'Resume with a stronger model']
+      ['aic resume TASK_ID', 'Continue in the same session'],
+      ['aic resume -d TASK_ID', 'Continue in the background'],
+      ['aic resume TASK_ID -m gpt-6.2-sol -e high', 'Resume with a stronger model']
     ],
     related: ['run', 'show', 'watch', 'accounts-routing', 'schemas'],
     keywords: ['continue', 'follow-up', 'followup', 'session', 'again', 'retry', 'reply', '이어서', '재개', '계속', '추가 지시']
@@ -206,7 +206,7 @@ export const commandDocs = {
       'Use a role with run -r <name>. See: aic help config.'],
     examples: [['aic roles', 'Table of roles'], ['aic roles --json', 'Includes instructions and quotaCost5h']],
     related: ['run', 'agents', 'init', 'roles-config'],
-    keywords: ['role', 'preset', 'profile', 'explore', 'implement', 'review', 'test', 'verify-ui', '역할', '프리셋']
+    keywords: ['role', 'preset', 'profile', 'explore', 'implement', 'review', 'create-test', 'verify-ui', '역할', '프리셋']
   },
   agents: {
     group: 'config',
@@ -222,8 +222,23 @@ export const commandDocs = {
     details: ['Lists account aliases and their home/profile directories per agent (from accounts.json).',
       'See: aic help accounts-routing.'],
     examples: [['aic accounts', 'All agents'], ['aic accounts codex', 'One agent']],
-    related: ['quota', 'run', 'accounts-routing'],
+    related: ['shell', 'quota', 'run', 'accounts-routing'],
     keywords: ['account', 'profile', 'login', 'alias', 'home', '계정', '프로필']
+  },
+  shell: {
+    group: 'config',
+    details: [
+      'List available aliases with aic accounts <agent>. The adapter must define an account environment.',
+      'Opens PowerShell on Windows or $SHELL (falling back to /bin/sh) on other platforms in the current terminal.',
+      'Run the agent CLI inside the shell to change options, check status, or sign in again using that profile.',
+      'The account environment applies to this shell and its child processes. Type exit to return.'
+    ],
+    examples: [
+      ['aic shell codex worker-a', 'Open the Codex profile, then run codex --help inside the shell'],
+      ['aic shell claude default', 'Open the default Claude Code profile']
+    ],
+    related: ['accounts', 'quota', 'accounts-routing'],
+    keywords: ['account', 'profile', 'terminal', 'login', 'relogin', 'status', 'config', '계정', '재로그인']
   },
   quota: {
     group: 'config',
@@ -282,8 +297,8 @@ export const topics = {
       '  aic result ID1                                      # read finished output',
       '  aic watch ID2 --wake-on-alert --json                # keep waiting on the rest',
       '',
-      'Ask a follow-up in the same agent session:',
-      '  aic resume ID1 "Now propose a fix"',
+      'Continue a task in the same agent session:',
+      '  aic resume ID1',
       '',
       'Let an agent edit files:',
       '  aic run --write -a codex "Rename foo to bar across src/"',
@@ -348,7 +363,8 @@ export const topics = {
       '  schema (preset or path), instructions (text prepended to every prompt), quotaCost5h (estimated % of',
       '  5h quota, used for account routing), cwd, account, pool, exclude, excludeOrchestrator, noProtocol.',
       'Per-agent overrides: config.json agents.<agent>.roles.<role> overrides fields when that agent runs the role.',
-      'Built-in roles: explore, implement, review, test, verify-ui, hard, normal, light (aic roles shows current values).',
+      'Built-in roles: explore, implement, review, create-test, verify-ui, hard, normal, light (aic roles shows current values).',
+      'Use create-test (gpt-6-luna, max) to write new tests. Run existing tests directly.',
       'Example: { "explore": { "agent": "codex", "sandbox": "read-only", "schema": "investigate" } }'
     ]
   },
@@ -489,7 +505,7 @@ function renderOverview() {
     ['Delegate in background', 'aic run -d --json -r <role> "prompt"'],
     ['Wait for background tasks', 'aic watch <id...> --wake-on-alert --json'],
     ['Read the answer', 'aic result <id>'],
-    ['Ask a follow-up', 'aic resume <id> "prompt"'],
+    ['Continue a task', 'aic resume <id>'],
     ['See what is running', 'aic ps --running   |   aic top   |   aic ui'],
     ['Stop a task', 'aic cancel <id>'],
     ['Discover roles/agents', 'aic roles   |   aic agents   |   aic quota <agent>']

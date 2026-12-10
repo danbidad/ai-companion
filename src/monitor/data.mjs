@@ -1,6 +1,5 @@
-import fs from 'node:fs';
 import { TASK_STATUS } from '../contracts.mjs';
-import { defaultAccountHome } from '../core/account-router.mjs';
+import { discoverDefaultAccount, matchingAccountHomes } from '../core/account-router.mjs';
 
 export const taskIdOf = task => task.taskId ?? task.id;
 export const isRunning = task => [TASK_STATUS.STARTING, TASK_STATUS.RUNNING].includes(task?.status);
@@ -82,7 +81,7 @@ export function createServices(deps) {
     },
     async agents() {
       if (deps.getAgents) return deps.getAgents();
-      const registered = await registry();
+      const [registered, currentConfig] = await Promise.all([registry(), config()]);
       const availability = await registered.checkAllAvailability();
       return Promise.all((await registered.list()).map(async adapter => {
         const id = typeof adapter === 'string' ? adapter : adapter.id;
@@ -90,8 +89,11 @@ export function createServices(deps) {
         const status = Array.isArray(availability)
           ? availability.find(item => (item.id ?? item.agent) === id)
           : (availability instanceof Map ? availability.get(id) : availability?.[id]);
-        const defaultHome = entry.capabilities?.multiAccount ? defaultAccountHome(id) : null;
-        const defaultAccount = defaultHome && fs.existsSync(defaultHome) ? { alias: 'default', home: defaultHome } : null;
+        const defaultAccount = discoverDefaultAccount({ agentId: id, adapter: entry });
+        if (defaultAccount) {
+          const matchingHomes = matchingAccountHomes(currentConfig?.agents?.[id]?.accounts, defaultAccount.home);
+          if (matchingHomes.length) defaultAccount.matchingHomes = matchingHomes;
+        }
         return { id, displayName: entry.displayName, kind: entry.kind, capabilities: entry.capabilities,
           ...(defaultAccount ? { defaultAccount } : {}), ...status };
       }));

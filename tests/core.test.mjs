@@ -77,6 +77,13 @@ test('config supports sync persistence, role merge/deletion, precedence, and val
   const homeDir = await makeHome(t);
   const initialized = assertSync(initConfig({ homeDir, importCodex: false }), 'initConfig');
   assert.equal(initialized.agents.codex.accounts && Object.keys(initialized.agents.codex.accounts).length, 0);
+  assert.equal(Object.hasOwn(initialized.roles, 'test'), false);
+  const testPlan = resolveExecutionPlan({ config: initialized, role: 'create-test' });
+  assert.equal(testPlan.agent, 'codex');
+  assert.equal(testPlan.model, 'gpt-6-luna');
+  assert.equal(testPlan.effort, 'max');
+  assert.equal(testPlan.schema, 'test-run');
+  assert.match(testPlan.instructions, /새 테스트를 작성/);
   assertSync(loadConfig({ homeDir }), 'loadConfig');
 
   const patch = {
@@ -192,6 +199,13 @@ test('config validates field paths, reports metadata, and persists default delet
     assert.deepEqual(loadAccounts({ homeDir }), { codex: { direct: path.join(homeDir, 'codex-direct') } });
     assert.equal(loadConfig({ homeDir }).agents.codex.accounts.direct, path.join(homeDir, 'codex-direct'));
     assert.throws(() => validateAccounts({ codex: { bad: { home: 123 } } }), /accounts\.codex\.bad\.home/);
+    for (const priority of [0, 6, 2.5, '1', null]) {
+      assert.throws(() => validateAccounts({ codex: { bad: { home: 'profile', priority } } }), /accounts\.codex\.bad\.priority/);
+    }
+    for (const minimum of [-1, 101, '10', null]) {
+      assert.throws(() => validateAccounts({ codex: { bad: { home: 'profile', minFiveHourQuota: minimum } } }),
+        /accounts\.codex\.bad\.minFiveHourQuota/);
+    }
     saveAccounts({ codex: {} }, { homeDir });
 
     const afterSave = getConfigMeta({ homeDir });
@@ -358,7 +372,10 @@ test('account router selects by remaining quota, accounts for work/reservations,
     }
   };
   const startedAt = new Date(now - 10_000).toISOString();
-  createTask({ agent: 'codex', status: TASK_STATUS.RUNNING, account: 'alpha', quotaCost5h: 15, startedAt }, 'active reservation', { homeDir });
+  const assignedTask = createTask(
+    { agent: 'codex', status: TASK_STATUS.RUNNING, account: 'alpha', quotaCost5h: 15, startedAt },
+    'active reservation', { homeDir }
+  );
   await mkdir(path.join(homeDir, 'cache'), { recursive: true });
   await writeFile(path.join(homeDir, 'cache', 'recent-picks.json'), JSON.stringify([
     { agentId: 'codex', account: 'alpha', time: now - 30_000, quotaCost5h: 12, taskId: 'not-yet-started', runNumber: 1 },
@@ -379,6 +396,42 @@ test('account router selects by remaining quota, accounts for work/reservations,
   assert.equal(selected.account, 'beta');
   assert.equal(selected.accountHome, accounts.beta.home);
   assert.equal(selected.selection.account, 'beta');
+
+  const prioritized = {
+    ...options, dryRun: true,
+    accounts: { alpha: { ...accounts.alpha, priority: 2 }, beta: accounts.beta.home }
+  };
+  assert.equal((await selectAccount(prioritized)).account, 'alpha');
+  assert.equal((await selectAccount({ ...prioritized, quotaCost5h: 25 })).account, 'beta');
+  assert.equal((await selectAccount({ ...prioritized, adapter: {} })).account, 'alpha');
+  assert.equal((await selectAccount({ ...prioritized, pool: 'beta' })).account, 'beta');
+
+  const reserved = {
+    ...options, dryRun: true,
+    accounts: { alpha: { ...accounts.alpha, priority: 1, minFiveHourQuota: 13 }, beta: accounts.beta.home }
+  };
+  assert.equal((await selectAccount(reserved)).account, 'alpha', '10% cost leaves exactly the 13% reserve');
+  reserved.accounts.alpha.minFiveHourQuota = 14;
+  assert.equal((await selectAccount(reserved)).account, 'beta', 'active and pending costs count against the adjusted budget');
+  reserved.accounts.alpha.minFiveHourQuota = 0;
+  reserved.accounts.alpha.minWeeklyQuota = 45;
+  assert.equal((await selectAccount(reserved)).account, 'beta', 'either quota window can block selection');
+  const reserveSummary = (await getAgentQuotaSummary(reserved)).accounts[0];
+  assert.equal(reserveSummary.weeklyRemaining, 50, 'reported quota remains the measured amount');
+  assert.ok(Math.abs(reserveSummary.availableWeekly - 0.95) < 1e-9);
+  const picksPath = path.join(homeDir, 'cache', 'recent-picks.json');
+  const picksBefore = await readFile(picksPath, 'utf8');
+  const assigned = await selectAccount({
+    ...options, accounts: { alpha: { ...accounts.alpha, minFiveHourQuota: 13 } },
+    taskId: assignedTask.taskId, runNumber: assignedTask.runCount, quotaCost5h: 25
+  });
+  assert.equal(assigned.account, 'alpha', 'the current task is charged once against its exact budget');
+  assert.equal(await readFile(picksPath, 'utf8'), picksBefore, 'already assigned tasks need no additional pending pick');
+  await assert.rejects(selectAccount({ ...reserved, adapter: {}, pool: 'alpha' }), /weekly remaining unknown.*reserve 45%/);
+  const unknown = {
+    quotaProvider: { readAccountUsage: () => ({ fiveHourRemaining: 100, weeklyRemaining: 100, source: 'unknown' }) }
+  };
+  await assert.rejects(selectAccount({ ...reserved, adapter: unknown, pool: 'alpha' }), /weekly remaining unknown.*reserve 45%/);
 
   const only = { only: { home: path.join(homeDir, 'only') } };
   const exhaustedAdapter = {
@@ -407,7 +460,11 @@ test('account router includes and selects the default logged-in account when unr
   const homeDir = await makeHome(t);
   const fakeUserHome = path.join(homeDir, 'user-home');
   const defaultCodexHome = path.join(fakeUserHome, '.codex');
+  const defaultAgyHome = path.join(fakeUserHome, '.gemini', 'antigravity-cli');
+  const defaultCommandCodeHome = path.join(fakeUserHome, '.commandcode');
   await mkdir(defaultCodexHome, { recursive: true });
+  await mkdir(defaultAgyHome, { recursive: true });
+  await mkdir(defaultCommandCodeHome, { recursive: true });
 
   const originalHomedir = os.homedir;
   const originalCodexHome = process.env.CODEX_HOME;
@@ -463,6 +520,17 @@ test('account router includes and selects the default logged-in account when unr
     agentId: 'codex', adapter, config: { agents: { codex: { accounts: { main: defaultCodexHome } } } }
   });
   assert.deepEqual(Object.keys(alreadyNamed), ['main']);
+
+  const disabled = resolveEffectiveAccounts({
+    agentId: 'codex', adapter,
+    config: { agents: { codex: { accounts: { main: { home: defaultCodexHome, enabled: false } } } } }
+  });
+  assert.deepEqual(disabled, {}, 'the disabled default profile is not re-added under an automatic alias');
+
+  for (const [agentId, home] of [['agy', defaultAgyHome], ['command-code', defaultCommandCodeHome]]) {
+    const accounts = resolveEffectiveAccounts({ agentId, adapter: { capabilities: { multiAccount: false } } });
+    assert.deepEqual(accounts, { default: { home, isDefault: true } });
+  }
 });
 
 // Delegated acceptance contract: the worker executes only a registered mock
@@ -518,7 +586,7 @@ test('worker repairs invalid structured output once and resumes with saved execu
   assert.equal(readTask(task.taskId, { homeDir }).agentSessionId, 'native-session-42');
 
   const resumed = assertSync(prepareResumeTask(task.taskId, {
-    promptText: 'Continue the isolated task.', homeDir, config: loadConfig({ homeDir })
+    homeDir, config: loadConfig({ homeDir })
   }), 'prepareResumeTask');
   assert.equal(resumed.runCount, 2);
   assert.equal(resumed.status, TASK_STATUS.STARTING);
@@ -864,7 +932,7 @@ test('role invocation resolves primary, override fallback on unavailable or exha
 // Contract (user request: --exclude): account router filters out explicitly excluded aliases
 // (string or array, alone or combined with pool), rejects unknown excluded aliases, and reports
 // no available accounts when exclusions remove every candidate.
-test('account router filters excluded accounts and validates unknown exclusions', async t => {
+test('account router filters disabled and excluded accounts and validates unknown aliases', async t => {
   const homeDir = await makeHome(t);
   const now = Date.parse('2026-04-05T12:00:00Z');
   const hourReset = '2026-04-05T15:00:00.000Z';
@@ -915,4 +983,14 @@ test('account router filters excluded accounts and validates unknown exclusions'
     selectAccount({ ...base, pool: 'alpha', exclude: 'alpha' }),
     /No available accounts\./
   );
+
+  accounts.alpha.enabled = false;
+  accounts.alpha.priority = 1;
+  config.agents.codex.pools = { team: ['alpha', 'gamma'] };
+  assert.equal((await selectAccount(base)).account, 'beta');
+  assert.equal((await selectAccount({ ...base, pool: 'alpha,beta' })).account, 'beta');
+  assert.equal((await selectAccount({ ...base, pool: 'team' })).account, 'gamma');
+  assert.equal((await selectAccount({ ...base, exclude: 'alpha' })).account, 'beta');
+  await assert.rejects(selectAccount({ ...base, pool: 'alpha' }), /No available accounts\./);
+  await assert.rejects(selectAccount({ ...base, pool: 'alpha,missing' }), /Invalid account pool\./);
 });

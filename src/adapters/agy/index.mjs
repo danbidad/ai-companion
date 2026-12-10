@@ -1,6 +1,7 @@
 import { EVENT_TYPES } from '../../contracts.mjs';
 import { asOutput, checkBinaryAvailability, classifyCommonFailure, failureInfo, nativeCapabilities } from '../common.mjs';
 import { parseJsonLine, runCli } from '../cli-process.mjs';
+import { createAgyQuotaProvider } from './quota.mjs';
 
 export function parseAgyStreamEvent(obj, activeTools = new Set()) {
   const type = obj?.type ?? obj?.event;
@@ -82,6 +83,7 @@ export function createAgyAdapter({ command = 'agy', args: prefix = [], spawnComm
     displayName: 'Antigravity CLI',
     kind: 'native',
     capabilities: nativeCapabilities(false),
+    quotaProvider: createAgyQuotaProvider(command, prefix, spawnCommand),
     checkAvailability: () => checkBinaryAvailability(command),
     classifyFailure: classifyCommonFailure,
     execute(ctx) {

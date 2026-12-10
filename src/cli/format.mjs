@@ -108,9 +108,13 @@ export function renderQuotaReport(summaries) {
   return summaries.map(({ agentId, accounts, warnings }) => {
     const rows = accounts.map(item => [item.account, item.source, percent(item.fiveHourRemaining),
       percent(item.weeklyRemaining), item.runningTasks, item.pendingPicks].map(singleLine));
+    const groups = accounts.flatMap(item => (item.groups ?? []).map(group =>
+      [item.account, group.name, percent(group.fiveHourRemaining), percent(group.weeklyRemaining)].map(singleLine)));
     return [singleLine(agentId), rows.length
       ? table(['ACCOUNT', 'SOURCE', '5H LEFT', 'WEEKLY LEFT', 'RUNNING', 'PENDING'], rows)
-      : 'No accounts available.', ...warnings.map(warning => `Warning: ${singleLine(warning.reason ?? warning.type)}`)].join('\n');
+      : 'No accounts available.',
+      ...(groups.length ? [table(['ACCOUNT', 'MODEL GROUP', '5H LEFT', 'WEEKLY LEFT'], groups)] : []),
+      ...warnings.map(warning => `Warning: ${singleLine(warning.reason ?? warning.type)}`)].join('\n');
   }).join('\n\n');
 }
 

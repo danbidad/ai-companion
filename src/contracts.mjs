@@ -36,6 +36,8 @@ export const SANDBOX_MODES = Object.freeze(['read-only', 'workspace-write', 'dan
 export const VALID_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 export const SCHEMA_PRESETS = Object.freeze(['code-change', 'investigate', 'test-run', 'review']);
+export const ACCOUNT_PRIORITIES = Object.freeze([1, 2, 3, 4, 5]);
+export const DEFAULT_ACCOUNT_PRIORITY = 3;
 
 export const EVENT_TYPES = Object.freeze({
   TASK_STARTED: 'task.started',
@@ -165,8 +167,10 @@ export function parseProgressMarker(text) {
  * @property {(failure: { message?: string, code?: string, httpStatus?: number, rawInfo?: unknown, rawLog?: string }) => { type: string, usageLimit: boolean, retryable: boolean, action: string, message?: string }} [classifyFailure]
  * @property {(accountConfig: { alias: string, home: string }) => Record<string, string>} [resolveAccountEnv]
  * @property {object} [quotaProvider] - Optional QuotaProvider:
- *   - readServerUsageAsync({ config, homeDir, cacheFile, warn }) => Promise<object|null>
- *   - readAccountUsage({ alias, home, serverPools, now, warnings }) => { account, fiveHourRemaining, weeklyRemaining, fiveHourReset, weeklyReset, source }
+ *   - readServerUsageAsync({ config, homeDir, cacheFile, warn }) => Promise<object|null> (optional)
+ *   - readAccountUsage({ alias, home, serverPools, now, warnings }) => usage object or promise
+ *     Usage contains source, fiveHourRemaining, weeklyRemaining, fiveHourReset, weeklyReset,
+ *     and optional groups with a name and the same window fields.
  */
 
 /**

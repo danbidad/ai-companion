@@ -24,7 +24,7 @@ aic run -d -r explore "설정 파일을 읽는 경로를 찾아 줘"
 aic ps --running
 aic logs -f TASK_ID
 aic result TASK_ID
-aic resume TASK_ID "설정 우선순위도 정리해 줘"
+aic resume TASK_ID
 aic top
 aic ui
 ```
@@ -34,16 +34,20 @@ aic ui
 - 프롬프트는 위치 인자, `--prompt-file` (`-f`), 표준 입력(stdin) 순으로 선택합니다. `aic run -- --로 시작하는 프롬프트`처럼 `--` 뒤에는 옵션 형태의 텍스트도 전달할 수 있습니다.
 - `aic run --dry-run --json ...`으로 역할·에이전트·모델·권한·계정 선택 계획을 실행 전에 확인할 수 있습니다. `--write`는 `workspace-write`, `--danger`는 `danger`를 지정합니다. 실행마다 `--sandbox`, `--write`, `--danger` 중 하나를 사용합니다.
 - `--schema code-change`처럼 출력 스키마를 적용할 수 있습니다. 기본 프리셋은 `code-change`, `investigate`, `test-run`, `review`이며 JSON Schema 파일 경로도 받을 수 있습니다. 첫 결과가 스키마 검증에 실패하면 세션을 이어갈 수 있는 어댑터에서 한 번 교정합니다.
-- `resume`은 이전 에이전트, 계정, 모델, 실행 옵션, 작업 디렉터리, 스키마, 세션을 이어받습니다. `--model`, `--cwd` 같은 명시 옵션으로 값을 바꿀 수 있으며, 에이전트나 계정을 바꾸면 새 세션으로 시작합니다.
+- `resume`은 원래 작업을 이어가며 이전 에이전트, 계정, 모델, 실행 옵션, 작업 디렉터리, 스키마, 세션을 이어받습니다. `--model`, `--cwd` 같은 명시 옵션으로 값을 바꿀 수 있으며, 에이전트나 계정을 바꾸면 새 세션으로 시작합니다.
 - `ps`는 최근 20개 작업을 표시합니다. `--all`로 기본 개수 제한을 해제하고 `--limit`으로 개수를 지정합니다. `show`에서 작업 메타데이터와 최근 이벤트를, `logs --raw`에서 어댑터 원문 로그를, `result --raw`에서 어댑터의 최종 텍스트를 확인합니다.
 - `aic cancel TASK_ID --reason "작업 중단"`으로 활성 작업을 취소할 수 있습니다. `aic gc`는 사라진 워커의 작업을 `lost`로 기록합니다.
 - `aic help`로 명령 목록과 주제별 가이드를 확인합니다. `aic help <명령>`, `aic help <주제>`, `aic help <키워드...>`(한국어/영어 검색), `aic help all`, `aic help --json`을 지원합니다.
 
 기본 데이터 디렉터리는 `~/.ai-companion`이며 `AI_COMPANION_HOME`으로 변경할 수 있습니다. `config.json`, `roles.json`, `accounts.json`, `models.json`, `adapters/`, `tasks/`가 이 디렉터리에 저장됩니다. `aic init --no-import-codex`는 기존 오케스트레이터 계정 가져오기를 끕니다. 설정 파일이 이미 있으면 `--force`를 지정했을 때 덮어씁니다.
 
+등록된 계정의 CLI를 직접 사용하려면 `aic accounts <에이전트>`로 별칭을 확인한 뒤 `aic shell <에이전트> <계정>`을 실행합니다. 예를 들어 `aic shell codex worker-a`로 연 셸에서 `codex`를 실행하면 `worker-a` 프로필의 실행 옵션이나 로그인 상태를 확인하고 다시 로그인할 수 있습니다. `exit`로 원래 셸에 돌아갑니다. Codex와 Claude Code, 그리고 계정용 환경변수를 정의하는 어댑터를 지원합니다.
+
 ## 역할과 계정 설정
 
-기본 설정은 `~/.ai-companion/config.json`에, 역할 목록은 `~/.ai-companion/roles.json`에 별도 파일로 저장합니다. 아래 예시의 역할과 에이전트는 설치 환경에 맞게 수정하세요. 실행할 때 `-r`로 역할을 고르고 `-a`, `-m`, `-e` 등으로 원하는 값을 덮어쓸 수 있습니다. 기본 내장 역할은 `explore`, `implement`, `review`, `test`, `verify-ui`, `hard`, `normal`, `light`이며 `aic roles`로 현재 구성을 확인합니다.
+기본 설정은 `~/.ai-companion/config.json`에, 역할 목록은 `~/.ai-companion/roles.json`에 별도 파일로 저장합니다. 아래 예시의 역할과 에이전트는 설치 환경에 맞게 수정하세요. 실행할 때 `-r`로 역할을 고르고 `-a`, `-m`, `-e` 등으로 원하는 값을 덮어쓸 수 있습니다. 기본 내장 역할은 `explore`, `implement`, `review`, `create-test`, `verify-ui`, `hard`, `normal`, `light`이며 `aic roles`로 현재 구성을 확인합니다.
+
+새 테스트를 작성할 때는 `create-test`(`gpt-6-luna`, `max`)를 사용합니다. 기존 테스트를 실행할 때는 프로젝트의 테스트 명령을 직접 호출합니다.
 
 ```json
 {

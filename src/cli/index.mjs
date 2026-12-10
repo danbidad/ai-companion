@@ -5,7 +5,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { APP_VERSION, EVENT_TYPES, TERMINAL_STATUSES } from '../contracts.mjs';
 import { createAdapterRegistry } from '../adapters/registry.mjs';
-import { resolveEffectiveAccounts, selectAccount } from '../core/account-router.mjs';
+import {
+  accountHomeFor, hasAccountProfiles, hasQuotaReserve, isAccountDisabled, resolveEffectiveAccounts, selectAccount
+} from '../core/account-router.mjs';
 import { initConfig, listRoles, loadConfig, resolveExecutionPlan, resolveHomeDir } from '../core/config.mjs';
 import { resolveExecutionPlanAsync } from '../core/execution-plan.mjs';
 import { launchDetachedWorker } from '../core/detached-runner.mjs';
@@ -19,6 +21,7 @@ import { startWebServer } from '../monitor/web-server.mjs';
 import { stripBom } from '../utils/fs.mjs';
 import { parseArgs } from './args.mjs';
 import { helpData } from './help.mjs';
+import { openAccountShell } from './shell.mjs';
 import {
   renderAccountsTable, renderAgentsTable, renderEventLine, renderHelp, renderQuotaReport,
   renderResultOutput, renderRolesTable, renderTaskDetail, renderTaskTable
@@ -87,15 +90,21 @@ async function runCommand(command, positionals, options, homeDir) {
   if (!resuming) resolveExecutionPlan({ config, ...overrides });
   const previous = resuming ? requireTask(positionals[0], homeDir) : null;
   if (resuming) requireAdapter(registry, overrides.agent ?? previous.agent);
-  const promptText = await readPrompt(resuming ? positionals.slice(1) : positionals, options.promptFile);
+  const promptText = resuming ? null : await readPrompt(positionals, options.promptFile);
   const plan = resuming ? null : await resolveExecutionPlanAsync({ config, registry, homeDir, ...overrides });
   const adapter = requireAdapter(registry, overrides.agent ?? (previous ?? plan).agent);
 
   if (options.dryRun) {
+    if (plan.account && isAccountDisabled(config, plan.agent, plan.account)) {
+      throw new Error('Disabled account for ' + plan.agent + ': ' + plan.account);
+    }
     const accounts = resolveEffectiveAccounts({ agentId: plan.agent, adapter, config });
+    const profile = plan.account && Object.hasOwn(accounts, plan.account) ? accounts[plan.account] : null;
     let selection;
-    if (!plan.account && adapter.capabilities.multiAccount && Object.keys(accounts).length) {
-      selection = await selectAccount({ agentId: plan.agent, adapter, accounts, pool: plan.pool,
+    if (hasQuotaReserve(profile)
+      || (!plan.account && adapter.capabilities.multiAccount && hasAccountProfiles(config, plan.agent, accounts))) {
+      selection = await selectAccount({ agentId: plan.agent, adapter,
+        accounts: plan.account ? { [plan.account]: profile } : accounts, pool: plan.pool,
         exclude: plan.exclude, excludeOrchestrator: plan.excludeOrchestrator,
         quotaCost5h: plan.quotaCost5h, config, homeDir, dryRun: true });
     }
@@ -117,7 +126,7 @@ async function runCommand(command, positionals, options, homeDir) {
     }
   }
   const task = resuming
-    ? prepareResumeTask(previous.taskId, { promptText, overrides, config, homeDir })
+    ? prepareResumeTask(previous.taskId, { overrides, config, homeDir })
     : prepareNewTask({ promptText, plan, homeDir, owner: options.owner });
   const { taskId, runCount: runNumber } = task;
   if (options.detach) {
@@ -310,6 +319,26 @@ export async function main(argv = process.argv.slice(2)) {
         resolveEffectiveAccounts({ agentId: agent, adapter: registry.get(agent), config })
       ]));
       return output(accountsByAgent, renderAccountsTable);
+    }
+    case 'shell': {
+      const [agentId, alias] = positionals;
+      const config = loadConfig({ homeDir });
+      const registry = await loadRegistry(homeDir, config);
+      const adapter = requireAdapter(registry, agentId);
+      const accounts = resolveEffectiveAccounts({ agentId, adapter, config });
+      if (!Object.hasOwn(accounts, alias)) {
+        throw new Error(`Unknown account '${alias}' for '${agentId}'. See aic accounts ${agentId}.`);
+      }
+      const account = accounts[alias];
+      const home = accountHomeFor(account);
+      if (!home?.trim()) throw new Error(`No profile directory configured for '${agentId}/${alias}'.`);
+      const env = adapter.resolveAccountEnv?.({
+        ...(typeof account === 'object' ? account : {}), alias, home: path.resolve(home)
+      });
+      if (!env || !Object.keys(env).length) {
+        throw new Error(`Adapter '${agentId}' does not define an account environment.`);
+      }
+      return openAccountShell({ agentId, alias, env });
     }
     case 'quota':
       return output(await createServices({ homeDir }).quotas(argument), renderQuotaReport);

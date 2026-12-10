@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -446,12 +446,19 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     assert.equal(metadata.exists, false);
     assert.equal(metadata.configPath, path.join(homeDir, 'config.json'));
     assert.ok(metadata.config.roles.explore);
+    assert.deepEqual(metadata.options.accountPriorities, [1, 2, 3, 4, 5]);
+    assert.equal(metadata.options.defaultAccountPriority, 3);
 
     const candidate = structuredClone(metadata.config);
     assert.equal(metadata.options.validEfforts.includes('ultra'), false);
     candidate.roles.dashboard_test = { agent: 'codex', model: 'web-model', effort: 'low', sandbox: 'read-only' };
     candidate.agents.codex.roles = {
       review: { model: 'gpt-6.2-sol', effort: 'xhigh' }
+    };
+    candidate.agents.codex.accounts = {
+      paused: { home: path.join(homeDir, 'paused'), enabled: false, priority: 1 },
+      legacy: path.join(homeDir, 'legacy'),
+      backup: { home: path.join(homeDir, 'backup'), priority: 5, minFiveHourQuota: 10, minWeeklyQuota: 12.5 }
     };
     candidate.customAdapters = {
       dashboard_fixture: { type: 'cli', displayName: 'Dashboard fixture', command: 'missing-test-command', args: [] }
@@ -471,6 +478,9 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     assert.equal(saved.config.roles.dashboard_test.model, 'web-model');
     assert.equal(saved.config.agents.codex.roles.review.model, 'gpt-6.2-sol');
     assert.equal(saved.config.agents.codex.roles.review.effort, 'xhigh');
+    assert.deepEqual(saved.config.agents.codex.accounts, candidate.agents.codex.accounts);
+    const reloaded = await (await fetch(`${web.url}/api/config`)).json();
+    assert.deepEqual(reloaded.config.agents.codex.accounts, candidate.agents.codex.accounts);
     assert.equal(saved.config.customAdapters.dashboard_fixture.displayName, 'Dashboard fixture');
     assert.equal(saved.exists, true);
 
@@ -574,10 +584,33 @@ test('web config save invalidates primed role and agent registry data', async t 
 
     // When a default logged-in profile exists, /api/agents and /api/quota expose it even without explicit registration.
     const defaultClaudeHome = path.join(isolatedUserHome, '.claude');
+    const defaultAgyHome = path.join(isolatedUserHome, '.gemini', 'antigravity-cli');
+    const defaultCommandCodeHome = path.join(isolatedUserHome, '.commandcode');
     await mkdir(defaultClaudeHome, { recursive: true });
+    await mkdir(defaultAgyHome, { recursive: true });
+    await mkdir(defaultCommandCodeHome, { recursive: true });
     const agentsWithDefault = await (await fetch(`${web.url}/api/agents`)).json();
     const claudeInfo = agentsWithDefault.agents.find(agent => agent.id === 'claude');
     assert.deepEqual(claudeInfo.defaultAccount, { alias: 'default', home: defaultClaudeHome });
+    for (const [id, home] of [['agy', defaultAgyHome], ['command-code', defaultCommandCodeHome]]) {
+      const agent = agentsWithDefault.agents.find(entry => entry.id === id);
+      assert.equal(agent.capabilities.multiAccount, false);
+      assert.deepEqual(agent.defaultAccount, { alias: 'default', home, readOnly: true });
+    }
+
+    const registeredHome = path.join(homeDir, 'registered-claude-home');
+    await symlink(defaultClaudeHome, registeredHome, process.platform === 'win32' ? 'junction' : 'dir');
+    candidate.agents.claude.accounts.registered = { home: registeredHome, enabled: false };
+    const savedWithDefault = await fetch(`${web.url}/api/config`, {
+      method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ config: candidate })
+    });
+    assert.equal(savedWithDefault.status, 200);
+    const agentsWithRegistration = await (await fetch(`${web.url}/api/agents`)).json();
+    const registeredClaude = agentsWithRegistration.agents.find(agent => agent.id === 'claude');
+    assert.deepEqual(registeredClaude.defaultAccount.matchingHomes, [registeredHome]);
+    const registeredQuota = await (await fetch(`${web.url}/api/quota?agent=claude`)).json();
+    assert.deepEqual(registeredQuota.quotas[0].accounts.map(account => account.account), ['quota_fixture']);
+    await rm(registeredHome);
     await rm(defaultClaudeHome, { recursive: true, force: true });
 
     const reset = await fetch(`${web.url}/api/config/reset`, {
@@ -712,7 +745,7 @@ test('MCP run_task and resume_task use flat injected core dependencies', async (
     jsonrpc: '2.0',
     id: 4,
     method: 'tools/call',
-    params: { name: 'resume_task', arguments: { taskId: 'task-prior', prompt: 'Continue work', effort: 'medium' } }
+    params: { name: 'resume_task', arguments: { taskId: 'task-prior', effort: 'medium' } }
   });
   const resumed = toolResult(resumeResponse);
   assert.equal(resumed.isError, false);
@@ -722,7 +755,6 @@ test('MCP run_task and resume_task use flat injected core dependencies', async (
   assert.deepEqual(calls.prepareResumeTask[0], {
     taskId: 'task-prior',
     input: {
-      promptText: 'Continue work',
       overrides: { effort: 'medium' },
       homeDir: HOME_DIR,
       config: { source: 'test-config' }

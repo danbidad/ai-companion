@@ -6,7 +6,9 @@ import {
 import { signalExitCode, stripBom } from '../utils/fs.mjs';
 import { getProcessCreationTime, isProcessAlive, matchesCreationTime, terminateProcessTree } from '../utils/process.mjs';
 import { loadConfig, resolveExecutionPlan, resolveHomeDir } from './config.mjs';
-import { accountHomeFor, resolveEffectiveAccounts, selectAccount } from './account-router.mjs';
+import {
+  accountHomeFor, hasAccountProfiles, hasQuotaReserve, isAccountDisabled, resolveEffectiveAccounts, selectAccount
+} from './account-router.mjs';
 import { buildRepairPrompt, buildSchemaInstruction, loadSchema, resolveSchemaPath, validateStructuredOutput } from './schema-validator.mjs';
 import {
   addRunPrompt, appendEvent, appendRawLog, createTask, readRawLog, readResult, readTask, taskDir,
@@ -44,7 +46,7 @@ export function prepareNewTask({ promptText, plan, homeDir = resolveHomeDir(), o
 }
 
 export function prepareResumeTask(taskId, {
-  promptText, overrides = {}, homeDir = resolveHomeDir(), config = loadConfig({ homeDir })
+  overrides = {}, homeDir = resolveHomeDir(), config = loadConfig({ homeDir })
 }) {
   return updateTaskMeta(taskId, meta => {
     if (!TERMINAL_STATUSES.has(meta.status)) throw new Error('Task is still active: ' + taskId);
@@ -68,6 +70,16 @@ export function prepareResumeTask(taskId, {
       throw new Error('--account cannot be combined with --pool, --exclude, or --exclude-orchestrator.');
     }
     const runCount = meta.runCount + 1;
+    const originalRun = meta.runs.find(run => run.run === 1);
+    const originalPrompt = stripBom(fs.readFileSync(
+      path.join(taskDir(homeDir, taskId), path.basename(originalRun.promptFile)), 'utf8'
+    ));
+    const promptText = [
+      'Continue the existing task. Use any saved conversation and inspect the current workspace and available results to establish what already finished.',
+      'Verify the outcome of any interrupted operation before retrying it. Avoid repeating completed work and continue from the last verified state.',
+      'If the task is already complete, report its outcome. If you cannot continue, report the blocker and what remains.',
+      'Original task request:\n' + originalPrompt
+    ].join('\n\n');
     const promptFile = path.basename(addRunPrompt(taskId, runCount, promptText, { homeDir }));
     const startedAt = new Date().toISOString();
     return {
@@ -187,12 +199,14 @@ export async function runTaskWorker(taskId, {
   try {
     adapter = registry.get(meta.agent);
     if (!adapter) throw new Error('No adapter registered for agent: ' + meta.agent);
+    if (meta.account && isAccountDisabled(config, meta.agent, meta.account)) {
+      throw new Error('Disabled account for ' + meta.agent + ': ' + meta.account);
+    }
     const accounts = resolveEffectiveAccounts({ agentId: meta.agent, adapter, config });
-    if (!meta.account && adapter.capabilities?.multiAccount && Object.keys(accounts).length) {
+    const routing = { agentId: meta.agent, adapter, config, homeDir, taskId, runNumber, quotaCost5h: meta.quotaCost5h };
+    if (!meta.account && adapter.capabilities?.multiAccount && hasAccountProfiles(config, meta.agent, accounts)) {
       const selected = await selectAccount({
-        agentId: meta.agent, adapter, accounts, pool: meta.pool, exclude: meta.exclude,
-        excludeOrchestrator: meta.excludeOrchestrator, quotaCost5h: meta.quotaCost5h,
-        config, homeDir, taskId, runNumber
+        ...routing, accounts, pool: meta.pool, exclude: meta.exclude, excludeOrchestrator: meta.excludeOrchestrator
       });
       controller.signal.throwIfAborted();
       meta = updateTaskMeta(taskId, current => current.status === TASK_STATUS.RUNNING && current.runCount === runNumber
@@ -206,6 +220,10 @@ export async function runTaskWorker(taskId, {
     }
     const configuredAccount = meta.account && Object.hasOwn(accounts, meta.account) ? accounts[meta.account] : null;
     const accountHome = meta.accountHome ?? accountHomeFor(configuredAccount);
+    if (initial.account && hasQuotaReserve(configuredAccount)) {
+      await selectAccount({ ...routing, accounts: { [meta.account]: { ...configuredAccount, home: accountHome } } });
+      controller.signal.throwIfAborted();
+    }
     if (meta.account && !accountHome && !configuredAccount && Object.keys(accounts).length) {
       throw new Error('Unknown account for ' + meta.agent + ': ' + meta.account);
     }

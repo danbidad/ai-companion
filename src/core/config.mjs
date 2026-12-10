@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DEFAULT_WATCHDOG, SANDBOX_MODES, SCHEMA_PRESETS, VALID_EFFORTS } from '../contracts.mjs';
+import {
+  ACCOUNT_PRIORITIES, DEFAULT_ACCOUNT_PRIORITY, DEFAULT_WATCHDOG, SANDBOX_MODES, SCHEMA_PRESETS, VALID_EFFORTS
+} from '../contracts.mjs';
 import { atomicWriteJsonSync, readJsonSafe, stripBom } from '../utils/fs.mjs';
 import { acquirePidLockSync } from '../utils/lock.mjs';
 
@@ -24,6 +26,7 @@ function checkField(parent, key, field, predicate, requirement) {
 const nullableString = value => value === null || typeof value === 'string';
 const enumCheck = options => value => options.includes(value);
 const stringArray = value => Array.isArray(value) && Array.from(value).every(part => typeof part === 'string' && !part.includes('\0'));
+const percentage = value => Number.isFinite(value) && value >= 0 && value <= 100;
 
 function validateAdapters(adapters) {
   expect(adapters, value => Array.isArray(value) || plainObject(value), 'customAdapters', 'an array or object');
@@ -63,6 +66,11 @@ function validateAccountEntries(entries, field) {
     if (typeof account === 'string') continue;
     requireObject(account, accountField);
     expect(account.home, value => typeof value === 'string', accountField + '.home', 'a string');
+    checkField(account, 'enabled', accountField, value => typeof value === 'boolean', 'a boolean');
+    checkField(account, 'priority', accountField, enumCheck(ACCOUNT_PRIORITIES), 'an integer from 1 to 5');
+    for (const key of ['minFiveHourQuota', 'minWeeklyQuota']) {
+      checkField(account, key, accountField, percentage, 'a percentage from 0 to 100');
+    }
   }
 }
 
@@ -177,8 +185,9 @@ export function getDefaultConfig() {
         description: '독립적인 코드·설계 검토 (읽기 전용)',
         agent: 'claude', model: 'opus', effort: 'high', sandbox: 'read-only', schema: 'review'
       },
-      test: {
-        description: '테스트 작성 및 실행',
+      'create-test': {
+        description: '새 테스트 작성',
+        instructions: '요구사항에 맞는 새 테스트를 작성한다. 수정은 테스트 파일로 제한하고, 작성한 테스트를 검증하는 데 필요한 범위에서 실행한다.',
         agent: 'codex', model: 'gpt-6-luna', effort: 'max', sandbox: 'danger',
         schema: 'test-run', quotaCost5h: 5
       },
@@ -394,7 +403,10 @@ export function getConfigMeta({ homeDir = resolveHomeDir() } = {}) {
     exists: saved !== null, rolesExists: savedRoles !== null, accountsExists: savedAccounts !== null,
     adaptersDir: path.join(homeDir, 'adapters'),
     config: effectiveConfig(defaults, saved, savedAccounts, savedRoles), defaults,
-    options: { sandboxModes: SANDBOX_MODES, validEfforts: VALID_EFFORTS, schemaPresets: SCHEMA_PRESETS }
+    options: {
+      sandboxModes: SANDBOX_MODES, validEfforts: VALID_EFFORTS, schemaPresets: SCHEMA_PRESETS,
+      accountPriorities: ACCOUNT_PRIORITIES, defaultAccountPriority: DEFAULT_ACCOUNT_PRIORITY
+    }
   };
 }
 

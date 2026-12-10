@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createAcpAdapter } from '../src/adapters/acp/index.mjs';
+import { parseCommandCodeQuota } from '../src/adapters/acp/command-code-quota.mjs';
 import { createAgyAdapter, parseAgyStreamEvent } from '../src/adapters/agy/index.mjs';
+import { parseAgyQuota } from '../src/adapters/agy/quota.mjs';
 import { createClaudeAdapter, parseClaudeStreamEvent } from '../src/adapters/claude/index.mjs';
 import { createCodexAdapter } from '../src/adapters/codex/index.mjs';
 import {
@@ -763,4 +765,33 @@ process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCES
     assert.ok(argv.includes('-p'));
   }
   assert.ok(fs.existsSync(entry));
+});
+test('Antigravity reports model-group quotas and leaves an absent five-hour window unknown', () => {
+  const bucket = (remaining_fraction, reset_time) => ({ window: 'weekly', remaining_fraction, reset_time });
+  const usage = parseAgyQuota({
+    status: 'SUCCESS',
+    command: { data: { groups: [
+      { name: 'Gemini Models', buckets: [bucket(0.75, '1970-01-01T00:00:00Z')] },
+      { name: 'Claude and GPT models', buckets: [bucket(0, '2030-01-01T00:00:00Z')] }
+    ] } }
+  });
+  assert.deepEqual(usage.groups.map(group => [group.name, group.weeklyRemaining, group.weeklyReset]), [
+    ['Gemini Models', 75, null],
+    ['Claude and GPT models', 0, '2030-01-01T00:00:00.000Z']
+  ]);
+  assert.equal(usage.weeklyRemaining, 0);
+  assert.equal(usage.fiveHourRemaining, null);
+});
+
+test('Command Code converts used credits to remaining quota and preserves a valid partial response', () => {
+  const warnings = [];
+  const usage = parseCommandCodeQuota({ windowLimits: {
+    fiveHour: { used: '0', cap: 100, resetAt: 0 },
+    weekly: { used: 12, cap: 40, resetAt: Date.UTC(2030, 0, 1) }
+  } }, warning => warnings.push(warning));
+  assert.equal(usage.fiveHourRemaining, null);
+  assert.equal(usage.weeklyRemaining, 70);
+  assert.equal(usage.weeklyReset, '2030-01-01T00:00:00.000Z');
+  assert.equal(warnings.length, 1);
+  assert.equal(parseCommandCodeQuota({ windowLimits: { limited: false } }).source, 'unlimited');
 });

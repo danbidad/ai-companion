@@ -1,4 +1,4 @@
-import { resolveEffectiveAccounts, selectAccount } from './account-router.mjs';
+import { hasAccountProfiles, isAccountDisabled, resolveEffectiveAccounts, selectAccount } from './account-router.mjs';
 import { resolveExecutionPlan } from './config.mjs';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -51,12 +51,16 @@ async function checkAgentUsable({
     return { usable: false, reason: 'unavailable', availability };
   }
 
-  if (!adapter.quotaProvider) {
+  if (plan.account && isAccountDisabled(config, agentId, plan.account)) {
+    return { usable: false, reason: 'disabled_account' };
+  }
+
+  if (!adapter.quotaProvider && !adapter.capabilities?.multiAccount) {
     return { usable: true };
   }
 
   const accounts = resolveAccounts({ agentId, adapter, config });
-  if (!Object.keys(accounts).length) {
+  if (!hasAccountProfiles(config, agentId, accounts)) {
     return { usable: true };
   }
 
@@ -68,10 +72,7 @@ async function checkAgentUsable({
       await selectAccountFn({
         agentId,
         adapter,
-        accounts,
-        pool: plan.account,
-        exclude: null,
-        excludeOrchestrator: false,
+        accounts: { [plan.account]: accounts[plan.account] },
         quotaCost5h: plan.quotaCost5h,
         config,
         homeDir,

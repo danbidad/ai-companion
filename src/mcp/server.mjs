@@ -28,11 +28,10 @@ const tools = [
     excludeOrchestrator: describe(boolean, 'Skip the orchestrator\'s own logged-in account when routing.'),
     noProtocol: describe(boolean, 'Disable injection of the worker [진행 n/N] progress-reporting protocol.')
   }, ['prompt']),
-  tool('resume_task', 'Send a follow-up prompt to an existing task in a detached worker, reusing its native session when supported.', {
+  tool('resume_task', 'Continue an existing task in a detached worker, reusing its native session when supported.', {
     taskId: describe(string, 'Existing task ID to continue.'),
-    prompt: describe(string, 'Follow-up prompt for the next run.'),
     ...resumeOptions
-  }, ['taskId', 'prompt']),
+  }, ['taskId']),
   tool('wait_events', 'Block until watched tasks finish, report an initial/warning/silence alert, or time out. Cursors are saved per MCP session so re-calling continues cleanly.', {
     taskIds: describe({ type: 'array', items: string, minItems: 1 }, 'One or more task IDs to watch.'),
     any: describe({ ...boolean, default: true }, 'Return as soon as ANY task reaches a terminal state (default true). Set false to wait for all.'),
@@ -136,10 +135,10 @@ export function createMcpServer(deps = {}) {
       const { agent, role = null, model = null, effort = null, sandbox } = { ...plan, ...task };
       return { taskId, agent, role, model, effort, sandbox, pid, status };
     },
-    async resume_task({ taskId, prompt, ...overrides }) {
+    async resume_task({ taskId, ...overrides }) {
       const homeDir = await services.home();
       const prepare = await runtimeMethod('prepareResumeTask');
-      const prepared = await prepare(taskId, { promptText: prompt, overrides, homeDir, config: await services.config() });
+      const prepared = await prepare(taskId, { overrides, homeDir, config: await services.config() });
       const launched = await launchPrepared(prepared, homeDir, taskId);
       return { taskId: launched.taskId, runNumber: launched.runNumber, pid: launched.pid, status: launched.status };
     },

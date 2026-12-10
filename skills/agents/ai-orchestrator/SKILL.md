@@ -32,7 +32,8 @@ disable-model-invocation: true
 - 기본 역할 예시:
   - `implement` / `hard`: 설계 판단, 핵심 로직 변경, 범위가 넓은 작업, 원인이 불분명한 버그.
   - `normal`: `hard`도 `light`도 아닌 명확한 변경·설정·문서 작업. 실패하면 `hard`로 새 작업을 맡긴다.
-  - `explore` / `light` / `test`: 판단이 단순한 읽기 전용 조사·테스트 작성·기계적 변경. 결과가 기준에 못 미치면 상위 역할로 다시 맡긴다.
+  - `explore` / `light`: 판단이 단순한 읽기 전용 조사·기계적 변경. 결과가 기준에 못 미치면 상위 역할로 다시 맡긴다.
+  - `create-test`: 새 테스트 작성. 작성한 테스트의 검증을 함께 맡기고, 기존 테스트 실행만 필요하면 조정자가 직접 명령을 호출한다.
   - `review` / `verify-ui` 등 사용자 정의 역할이 있으면 목적에 맞는 역할을 선택한다.
 
 ## 지시서
@@ -84,13 +85,15 @@ disable-model-invocation: true
 
 ## 작업자 호출
 
+작업을 할당하면 `taskId`, 실제 할당 계정 별칭, 롤을 사용자에게 한 줄로 보고한다. 기동 응답에 계정이 없으면 `get_task(taskId)` 또는 `aic show <taskId> --json`으로 확인한다. 자동 라우팅이 진행 중이면 다음 감시 이벤트에서 다시 확인한다. 계정이나 롤이 없는 작업은 해당 항목을 `없음`으로 표시한다.
+
 ### 방법 A (권장): 내장 MCP 서버 (`aic mcp`) 사용
 현재 세션에 `ai_companion` MCP 서버(`command = "aic"`, `args = ["mcp"]`, `tool_timeout_sec = 3600`)가 연결되어 있으면 별도 릴레이 없이 MCP 도구를 직접 호출한다.
 
 1. 필요하면 `list_agents`(에이전트), `list_roles`(역할), `get_quota`(계정별 잔여 쿼터)를 먼저 조회한다.
 2. `run_task`로 작업을 1개 이상 병렬 기동하고 각 `taskId`를 받는다.
 3. **`wait_events(taskIds: [...], any: true, wakeOnAlert: true)`** 한 번으로 모든 활성 작업을 동시에 기다린다. 어느 하나라도 선보고(`initial_report`)·경고·무음·종료가 발생하면 즉시 반환된다.
-4. 후속 지시는 `resume_task(taskId, prompt)`, 중단은 `cancel_task(taskId)`, 결과 조회는 `get_result(taskId)`를 사용한다.
+4. 작업을 이어가려면 `resume_task(taskId)`, 중단은 `cancel_task(taskId)`, 결과 조회는 `get_result(taskId)`를 사용한다.
 
 ### 방법 B (폴백): `aic` CLI 직접 호출 (또는 릴레이 서브에이전트)
 MCP가 없는 환경에서는 `aic` CLI로 독립 기동(`-d`)과 통합 감시(`watch`)를 실행한다. (Codex 환경에서 백그라운드 대기가 필요하면 `orchestrator_relay` 역할 서브에이전트(`~/.agents/codex-roles/orchestrator_relay.toml`)에 실행·감시를 맡길 수 있다.)
@@ -98,7 +101,7 @@ MCP가 없는 환경에서는 `aic` CLI로 독립 기동(`-d`)과 통합 감시(
 ```text
 기본 실행: aic run -d -r <역할> [-a <에이전트>] [--exclude-orchestrator] [--exclude <제외 계정들>] --danger|--sandbox read-only [--effort <강도>] [--schema <프리셋|경로>] --cwd "<작업 공간>" -f "<지시서>" --json
 계정 지정: aic run -d -r <역할> [-a <에이전트>] --pool <지정 계정들> [--exclude <제외 계정들>] --danger|--sandbox read-only [--effort <강도>] [--schema <프리셋|경로>] --cwd "<작업 공간>" -f "<지시서>" --json
-이어가기:  aic resume <taskId> -d -f "<후속 지시>" --json
+이어가기:  aic resume <taskId> -d --json
 통합 감시: aic watch <taskId...> --wake-on-alert --json
 조회·취소: aic ps|show|result|cancel [taskId] --json
 정리·쿼터: aic gc --json  /  aic quota [에이전트] --json
@@ -116,9 +119,9 @@ MCP가 없는 환경에서는 `aic` CLI로 독립 기동(`-d`)과 통합 감시(
 
 `aic watch --wake-on-alert --json` 또는 MCP `wait_events`는 정상 진행 중(일반 `sequence >= 2` 보고)에는 깨어나지 않고, 아래 이벤트 발생 시에만 즉시 반환한다.
 
-- **`initial_report` (`progress.report`, `sequence === 1`)**: 작업자 선보고다. 계획이 지시서의 목표·범위와 맞는지 확인하고, 벗어나면 즉시 `aic cancel <taskId>` 후 정정 지시로 `aic resume <taskId>`한다. 정상이라면 `aic watch` / `wait_events`를 다시 걸어 계속 대기한다.
+- **`initial_report` (`progress.report`, `sequence === 1`)**: 작업자 선보고다. 계획이 지시서의 목표·범위와 맞는지 확인하고, 벗어나면 즉시 `aic cancel <taskId>` 하고, 지시서를 정정해 새 작업을 시작한다. 정상이라면 `aic watch` / `wait_events`를 다시 걸어 계속 대기한다.
 - **`warning` `worker_inactivity`**: 에이전트 활동이 끊겼다. `aic show <taskId>`로 상태·PID·최근 도구를 확인해 긴 명령(테스트·빌드)이 진행 중이면 계속 대기하고, 죽었거나 멈춤이면 취소·재개한다.
-- **`warning` `missing_initial_report` / `worker_no_report`**: 활동은 있는데 진행 보고가 없다. 첫 경고는 긴 명령 실행 여부를 보고 대기하고, 반복 경고나 제자리걸음이면 `aic cancel <taskId>` 후 "지금까지 한 일, 막힌 지점, 남은 일을 보고하고 끝내라"로 `aic resume <taskId>`한다.
+- **`warning` `missing_initial_report` / `worker_no_report`**: 활동은 있는데 진행 보고가 없다. 첫 경고는 긴 명령 실행 여부를 보고 대기하고, 반복 경고나 제자리걸음이면 `aic cancel <taskId>` 하고, 남은 작업을 확인해 사용자에게 알린다.
 - **`warning` `watch_silence`**: 10분 이상 이벤트가 전혀 없다. `aic show <taskId>`와 프로세스 생존 여부를 확인해 먹통이면 취소·재시도한다.
 - **`warning` `lingering_handles`**: 작업자 턴은 끝났는데 남은 핸들 때문에 유예 후 강제 종료됐다. 결과(`aic result <taskId>`)는 이미 기록돼 있으니 그대로 검수하고, 남은 프로세스가 있으면 정리한다.
 - **`task.failed` / `result.failure`**:

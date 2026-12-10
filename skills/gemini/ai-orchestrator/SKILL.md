@@ -33,7 +33,7 @@ disable-model-invocation: true
 | 버그 원인 조사 | `hard` | `--sandbox read-only` | `investigate` | 메인의 원인 가설 금지. 증상·재현 조건·관련 경로만 전달 |
 | 교차 검토(메인 코드·계획) | `review` / `hard` | `--sandbox read-only` | `review` | 검토 대상(파일·diff 범위·계획 경로)과 검토 관점 명시 |
 | 코드 흐름 이해(탐색) | `explore` | `--sandbox read-only` | `investigate` | 단순 위치 찾기는 메인이 직접. 목적·질문·완료 조건만 주고 가설 금지 |
-| 단독 테스트 작성·실행 | `test` | `--danger` | `test-run` | 제품 코드 변경 안정 후 위임. 제품 소스 수정 금지, 케이스별 계약 주석 작성, `needs_decision`/`product_bug`일 때만 중단 |
+| 새 테스트 작성 | `create-test` | `--danger` | `test-run` | 제품 코드 변경 안정 후 위임. 작성한 테스트를 검증하고, 기존 테스트 실행만 필요하면 조정자가 직접 실행 |
 | 기계적 다파일 변경·대량 처리 | `light` / `normal` | `--danger` (읽기 전용은 `--sandbox read-only`) | `code-change` (또는 생략) | 변환 규칙·허용 범위 확정 후 위임. 1~2곳 수정은 메인이 직접 |
 | 브라우저 화면 관찰·UI 검증 | `verify-ui` / `light` | `--danger` | 생략 | **[./references/verify-ui.md](./references/verify-ui.md)를 먼저 읽고** 그 절차·프롬프트 형식을 따른다 |
 
@@ -63,15 +63,17 @@ disable-model-invocation: true
 ```
 
 - **탐색(`explore`)**: 목적, 질문, 시작점, 범위, 완료 조건을 적는다. 코드·로그 전문은 붙이지 말고, 범위 밖 중요 발견은 `side_findings`에, 불확실한 내용은 `uncertainties`에 적게 한다.
-- **테스트(`test`)**: 테스트 케이스, assertion, 파일명은 메인이 미리 정하지 않고 요구사항과 변경 요약만 준다. 쓰기는 테스트 소스에만 제한하고, 새 케이스마다 당시 계약·이유·근거를 코드 주석으로 남기게 한다. 기존 snapshot 갱신, assertion 약화, `skip`/`only`는 금지한다.
-- **후속 지시**: 같은 작업의 이어가기는 `aic resume <taskId>`로 바뀐 내용만 전달한다.
+- **테스트 작성(`create-test`)**: 테스트 케이스, assertion, 파일명은 메인이 미리 정하지 않고 요구사항과 변경 요약만 준다. 쓰기는 테스트 소스에만 제한하고, 새 케이스마다 당시 계약·이유·근거를 코드 주석으로 남기게 한다. 기존 snapshot 갱신, assertion 약화, `skip`/`only`는 금지한다. `needs_decision`/`product_bug`일 때만 중단한다.
+- 같은 작업을 이어가려면 `aic resume <taskId>`를 실행한다.
 
 ## `aic` 실행·계정·감시 규칙
+
+작업을 할당하면 `taskId`, 실제 할당 계정 별칭, 롤을 사용자에게 한 줄로 보고한다. 기동 응답에 계정이 없으면 `aic show <taskId> --json`으로 확인한다. 자동 라우팅이 진행 중이면 다음 감시 이벤트에서 다시 확인한다. 계정이나 롤이 없는 작업은 해당 항목을 `없음`으로 표시한다.
 
 ### 명령어
 ```text
 새 작업(분리 기동): aic run -d -r <역할> [-a <에이전트>] [--pool <a,b>] [--exclude <a,b>] --danger|--sandbox read-only [--schema <프리셋|파일>] --cwd "<프로젝트 루트>" -f "<프롬프트 파일>" --json
-이어가기(분리 기동): aic resume <taskId> -d -f "<후속 프롬프트 파일>" --json
+이어가기(분리 기동): aic resume <taskId> -d --json
 감시(단일/다중):    aic watch <taskId...> --wake-on-alert --json
 조회·취소·정리:     aic ps | show <taskId> | logs <taskId> | result <taskId> | cancel <taskId> | gc
 계정·사용량 확인:   aic accounts [에이전트]  /  aic quota [에이전트]
@@ -92,9 +94,9 @@ disable-model-invocation: true
 2. 곧바로 `aic watch <taskId...> --wake-on-alert --json`을 `run_command`(`WaitMsBeforeAsync: 10000`, `IsDaemon: false`)로 백그라운드에 건다(루프 폴링·주기 `schedule` 타이머 금지). 병렬 작업 여러 개도 한 번에 감시한다.
 3. 정상 진행 중에는 깨어나지 않으며, `status: "alert"` 또는 종료 시에만 즉시 반환한다. 대기 중 사용자 입력으로 `watch`가 강제 취소돼도 워커는 계속 실행되므로, 응답 후 같은 `aic watch <taskId...> --wake-on-alert --json`을 다시 걸어 이어받는다(커서 자동 저장).
 4. 이벤트·경고·실패별 대응:
-   - `kind: "initial_report"`: 선보고 계획이 목표·범위와 맞는지 확인하고, 벗어나면 즉시 `aic cancel <taskId>` 후 정정 지시로 `aic resume <taskId>`한다. 정상이라면 같은 `aic watch`를 다시 건다.
+   - `kind: "initial_report"`: 선보고 계획이 목표·범위와 맞는지 확인하고, 벗어나면 즉시 `aic cancel <taskId>` 하고, 지시서를 정정해 새 작업을 시작한다. 정상이라면 같은 `aic watch`를 다시 건다.
    - `warningType: "worker_inactivity"`: `aic show <taskId>`로 상태·PID·최근 도구를 확인해 긴 명령(테스트·빌드) 중이면 대기, 멈춤이면 취소·재개한다.
-   - `warningType: "missing_initial_report"` / `"worker_no_report"`: 첫 경고는 긴 명령 실행 여부를 보고 대기, 반복 경고나 제자리걸음이면 `aic cancel <taskId>` 후 "지금까지 한 일, 막힌 지점, 남은 일을 보고하고 끝내라"로 `aic resume <taskId>`한다.
+   - `warningType: "missing_initial_report"` / `"worker_no_report"`: 첫 경고는 긴 명령 실행 여부를 보고 대기, 반복 경고나 제자리걸음이면 `aic cancel <taskId>` 하고, 남은 작업을 확인해 사용자에게 알린다.
    - `warningType: "watch_silence"`: 10분간 이벤트가 없다. `aic show <taskId>`로 프로세스 상태를 확인해 먹통이면 취소·재시도한다.
    - `warningType: "lingering_handles"`: 결과(`aic result <taskId>`)가 이미 기록돼 있으니 그대로 검수하고, 남은 프로세스·브라우저 세션이 있으면 정리한다.
    - `failure.type === "usage_limit"`: 사용자에게 묻지 않고 같은 `--pool`/`--exclude` 조건으로 새 작업을 다시 맡긴다. 프롬프트에 "작업 트리에 이전 시도의 부분 수정이 남아 있다"를 덧붙이고 계정 전환 사실을 한 줄로 알린다. (한도와 무관한 멈춤·네트워크 오류에는 적용하지 않는다.)
