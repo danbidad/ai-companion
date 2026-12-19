@@ -59,14 +59,14 @@ export function executeCodex(ctx, { command = 'codex', spawnCommand } = {}) {
     if (method === 'item/started') {
       const phase = item.type === 'fileChange' ? 'editing' : item.type === 'reasoning' ? 'planning' : 'running';
       if (toolTypes.has(item.type)) {
-        emit({ type: EVENT_TYPES.TOOL_START, tool: item.type, phase, summary });
+        emit({ type: EVENT_TYPES.TOOL_START, tool: item.type, toolCallId: item.id, phase, summary });
       } else if (!ignoredActivityTypes.has(item.type)) {
         emit({ type: EVENT_TYPES.ACTIVITY, phase, label: summary });
       }
     } else if (toolTypes.has(item.type)) {
       const ok = !['failed', 'declined', 'interrupted', 'cancelled'].includes(item.status)
         && (item.exitCode ?? 0) === 0 && item.success !== false && !item.error;
-      emit({ type: EVENT_TYPES.TOOL_END, tool: item.type, summary, ok });
+      emit({ type: EVENT_TYPES.TOOL_END, tool: item.type, toolCallId: item.id, summary, ok });
     } else if (item.type === 'agentMessage' && typeof item.text === 'string') {
       if (item.phase === 'final_answer') final = item.text;
       else if (item.phase || parseProgressMarker(item.text)) {
@@ -108,8 +108,7 @@ export function executeCodex(ctx, { command = 'codex', spawnCommand } = {}) {
       turnRequested = true;
       const started = await rpc.request('turn/start', {
         ...executionParams, sandboxPolicy, threadId: sessionId, effort: ctx.effort ?? null,
-        input: [{ type: 'text', text: ctx.prompt, text_elements: [] }],
-        ...(ctx.schema && { outputSchema: ctx.schema })
+        input: [{ type: 'text', text: ctx.prompt, text_elements: [] }]
       });
       captureTurnId(started?.turn?.id);
       const turn = await finished.promise;

@@ -184,7 +184,9 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (message.method === 'turn/interrupt') {
     result(message.id, {});
   } else if (message.method === 'session/new') {
-    result(message.id, { sessionId: 'acp-session-1' });
+    result(message.id, { sessionId: 'acp-session-1', ...JSON.parse(process.env.MOCK_ACP_SESSION ?? '{}') });
+  } else if (message.method === 'session/set_config_option') {
+    result(message.id, {});
   } else if (message.method === 'session/prompt') {
     const sessionId = message.params.sessionId;
     notify('session/update', { sessionId, update: {
@@ -255,7 +257,7 @@ test('Codex app-server initializes, starts a thread and turn, and maps notificat
   const emitted = [];
   const adapter = createCodexAdapter({ spawnCommand: spawner.spawnCommand });
   const result = await withTimeout(adapter.execute(context({
-    cwd: root, model: 'gpt-test', effort: 'high', sandbox: 'workspace-write', schema: { type: 'object' },
+    cwd: root, model: 'gpt-test', effort: 'high', sandbox: 'workspace-write',
     emit: event => emitted.push(event)
   })));
   const messages = JSON.parse(await fs.promises.readFile(logPath, 'utf8'));
@@ -270,14 +272,13 @@ test('Codex app-server initializes, starts a thread and turn, and maps notificat
   assert.equal(messages[3].params.threadId, 'thread-1');
   assert.equal(messages[3].params.sandbox, 'workspace-write');
   assert.deepEqual(messages[3].params.sandboxPolicy, { type: 'workspaceWrite', writableRoots: [root] });
-  assert.deepEqual(messages[3].params.outputSchema, { type: 'object' });
   assert.deepEqual(messages[3].params.input, [{ type: 'text', text: 'do the work', text_elements: [] }]);
   assert.equal(result.sessionId, 'thread-1');
   assert.equal(result.rawOutput, 'finished cleanly');
   assert.equal(result.exitCode, 0);
   assert.ok(emitted.some(event => event.type === 'session.bound' && event.sessionId === 'thread-1'));
-  assert.ok(emitted.some(event => event.type === 'tool.start' && event.tool === 'commandExecution'));
-  assert.ok(emitted.some(event => event.type === 'tool.end' && event.tool === 'commandExecution' && event.ok));
+  assert.ok(emitted.some(event => event.type === 'tool.start' && event.tool === 'commandExecution' && event.toolCallId === 'item-1'));
+  assert.ok(emitted.some(event => event.type === 'tool.end' && event.toolCallId === 'item-1' && event.ok));
   assert.ok(emitted.some(event => event.type === 'progress.report' && event.text === '[progress 1/2] checked the files'));
   assert.ok(spawner.session.child.pid, 'fixture was launched as a child process');
 });
@@ -450,6 +451,8 @@ test('Codex quota parses app-server rate limits directly and falls back per fail
   await fs.promises.mkdir(alphaHome, { recursive: true });
   await fs.promises.mkdir(betaSessions, { recursive: true });
   await fs.promises.writeFile(path.join(betaSessions, 'rollout-fallback.jsonl'), `${quotaEvent(30, 55)}\n`);
+  const jwtPayload = Buffer.from(JSON.stringify({ email: 'local@example.test' })).toString('base64url');
+  await fs.promises.writeFile(path.join(betaHome, 'auth.json'), JSON.stringify({ tokens: { id_token: `e30.${jwtPayload}.fixture` } }));
 
   const fixture = await writeFixture(root, 'mock-codex-quota.mjs', String.raw`
 import readline from 'node:readline';
@@ -476,6 +479,11 @@ for await (const line of rl) {
         }
       }) + '\n');
     }
+  } else if (msg.method === 'account/read') {
+    const response = msg.params.refreshToken === false && !process.env.AIC_TEST_REJECT_ACCOUNT_READ
+      ? { result: { account: { email: 'rpc@example.test' } } }
+      : { error: { code: -32601, message: 'unsupported' } };
+    process.stdout.write(JSON.stringify({ id: msg.id, ...response }) + '\n');
   }
 }
 `);
@@ -491,6 +499,12 @@ for await (const line of rl) {
   }));
   assert.equal(direct.codex_5h.remaining_percent, 85);
   assert.equal(direct.codex_weekly.remaining_percent, 60);
+  assert.equal(direct.identity, 'rpc@example.test');
+  const withoutIdentity = await withTimeout(fetchAccountRateLimits({
+    command: 'codex', home: alphaHome, spawnCommand, env: { AIC_TEST_REJECT_ACCOUNT_READ: '1' }
+  }));
+  assert.equal(withoutIdentity.codex_5h.remaining_percent, 85);
+  assert.equal(Object.hasOwn(withoutIdentity, 'identity'), false);
 
   let clock = 1_700_000_000_000;
   const warnings = [];
@@ -512,12 +526,14 @@ for await (const line of rl) {
   assert.equal(alphaUsage.source, 'codex-rpc');
   assert.equal(alphaUsage.fiveHourRemaining, 85);
   assert.equal(alphaUsage.weeklyRemaining, 60);
+  assert.equal(alphaUsage.identity, 'rpc@example.test');
 
   const betaWarnings = [];
   const betaUsage = readAccountUsage({ alias: 'beta', home: betaHome, serverPools: pools, now: clock, warnings: betaWarnings });
   assert.equal(betaUsage.source, 'rollout');
   assert.equal(betaUsage.fiveHourRemaining, 70);
   assert.equal(betaUsage.weeklyRemaining, 45);
+  assert.equal(betaUsage.identity, 'local@example.test');
   assert.equal(betaWarnings[0].source, 'rollout');
 
   const unstartedUsage = readAccountUsage({
@@ -556,18 +572,51 @@ test('Claude and Agy stream-json parsers expose session, progress, tool and fina
   const activeTools = new Set();
   const agyStart = parseAgyStreamEvent({ event: 'init', conversation_id: 'agy-session' }, activeTools);
   assert.equal(agyStart.sessionId, 'agy-session');
+  const checkpoint = { event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 260, state: 'DONE', step_type: 'checkpoint',
+    duration_seconds: 36.3489573
+  } };
+  assert.deepEqual(parseAgyStreamEvent(checkpoint, activeTools).events.find(event => event.type === 'activity'),
+    { type: 'activity', phase: 'running', label: 'Checkpoint' });
+  assert.equal(parseAgyStreamEvent(checkpoint, activeTools).events.some(event => event.type === 'activity'), false);
   const active = parseAgyStreamEvent({ event: 'step_update', step_update: {
-    conversation_id: 'agy-session', step_index: 1, state: 'ACTIVE', step_type: 'tool', tool_name: 'read_file'
+    conversation_id: 'agy-session', step_index: 1, state: 'ACTIVE', step_type: 'tool',
+    tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: 'README.md' } }
   } }, activeTools);
   const done = parseAgyStreamEvent({ event: 'step_update', step_update: {
-    conversation_id: 'agy-session', step_index: 1, state: 'DONE', step_type: 'tool', tool_name: 'read_file'
+    conversation_id: 'agy-session', step_index: 1, state: 'DONE', step_type: 'tool',
+    tool_name: 'read_file', tool_info: { name: 'read_file', parameters: { Path: 'README.md' } }
   } }, activeTools);
-  assert.ok(active.events.some(event => event.type === 'tool.start' && event.tool === 'read_file'));
+  assert.ok(active.events.some(event => event.type === 'tool.start' && event.tool === 'read_file'
+    && event.input?.Path === 'README.md'));
+  assert.ok(!active.events.some(event => event.type === 'activity'),
+    'tool.start should not emit a redundant activity label that overwrites lastMessage');
   assert.ok(done.events.some(event => event.type === 'tool.end' && event.tool === 'read_file' && event.ok));
   const response = parseAgyStreamEvent({ event: 'step_update', step_update: {
     conversation_id: 'agy-session', step_index: 2, step_type: 'agent_response', text_delta: '[progress 1/1] inspected'
   } }, activeTools);
   assert.equal(response.text, '[progress 1/1] inspected');
+  assert.ok(response.events.some(event => event.type === 'progress.report' && event.text === '[progress 1/1] inspected'));
+
+  // Streamed agent_response deltas are buffered per step until DONE, and structured JSON in DONE is not emitted as progress.
+  const chunk1 = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: '[진행 1/2] 프로'
+  } }, activeTools);
+  const chunk2 = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: '젝트 조사'
+  } }, activeTools);
+  const chunkDone = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: '{"status":"done"}\n'
+  } }, activeTools);
+  assert.ok(!chunk1.events.some(event => event.type === 'progress.report'));
+  assert.ok(chunk1.events.some(event => event.type === 'activity' && event.label === 'Agent message'));
+  assert.equal(chunk2.events.filter(event => event.type === 'activity').length, 0,
+    'repeated Agent message activity should be deduplicated within a step');
+  assert.deepEqual(
+    chunkDone.events.filter(event => event.type === 'progress.report').map(event => event.text),
+    ['[진행 1/2] 프로젝트 조사']
+  );
+
   const agyFinal = parseAgyStreamEvent({ event: 'result', result: {
     conversation_id: 'agy-session', status: 'SUCCESS', response: 'done'
   } }, activeTools);
@@ -608,6 +657,8 @@ test('Claude and Agy run deterministic local stream-json mock CLIs', async () =>
   assert.equal(agyResult.sessionId, 'agy-session');
   assert.equal(agyResult.rawOutput, 'agy final');
   assert.equal(agyResult.exitCode, 0);
+  assert.equal(agyInvocation.input, 'inspect repository');
+  assert.ok(!agyInvocation.args.includes('-p'), 'agy should receive prompt via stdin to avoid Windows ENAMETOOLONG');
   assert.ok(agyInvocation.args.includes('--output-format'));
   assert.ok(agyInvocation.args.includes('stream-json'));
   assert.ok(agyEvents.some(event => event.type === 'tool.start' && event.tool === 'read_file'));
@@ -643,8 +694,84 @@ test('ACP initializes, creates a session, streams updates and answers permission
   assert.ok(emitted.some(event => event.type === 'progress.report' && event.text === '[progress 1/2] inspect'));
   assert.ok(emitted.some(event => event.type === 'progress.report' && event.text === '[progress 2/2] finish'));
   assert.ok(emitted.some(event => event.type === 'tool.start' && event.tool === 'Read file'));
-  assert.ok(emitted.some(event => event.type === 'tool.end' && event.tool === 'Read file' && event.ok));
+  assert.ok(emitted.some(event => event.type === 'tool.end' && event.tool === 'Read file' && event.toolCallId === 'tool-1' && event.ok));
   assert.ok(emitted.some(event => event.type === 'progress.report' && event.text === 'Inspect the workspace\nReport findings'));
+});
+
+// Contract (delegated role-candidate decision): when an ACP session advertises
+// selectable model and effort values, the chosen values are set before prompting.
+test('ACP applies advertised model and effort before sending the prompt', async () => {
+  const root = await makeTempRoot();
+  const fixture = await writeFixture(root, 'rpc-fixture.mjs', rpcFixtureSource);
+  const logPath = path.join(root, 'acp-settings-log.json');
+  const spawner = createFixtureSpawner(fixture, {
+    MOCK_PROTOCOL: 'acp', MOCK_LOG: logPath,
+    MOCK_ACP_SESSION: JSON.stringify({ configOptions: [
+      { type: 'select', id: 'model-picker', category: 'model', currentValue: 'default-model',
+        options: [{ value: 'default-model' }, { value: 'candidate-model' }] },
+      { type: 'select', id: 'reasoning_effort', category: 'thought_level', currentValue: 'low',
+        options: [{ value: 'low' }, { value: 'high' }] }
+    ] })
+  });
+  const adapter = createAcpAdapter({
+    id: 'candidate-acp', command: 'candidate-acp', args: ['--acp'], spawnCommand: spawner.spawnCommand
+  });
+
+  const result = await withTimeout(adapter.execute(context({
+    cwd: root, model: 'candidate-model', effort: 'high'
+  })));
+  const messages = JSON.parse(await fs.promises.readFile(logPath, 'utf8'));
+  const methods = messages.map(message => message.method);
+  const promptIndex = methods.indexOf('session/prompt');
+  const settingCalls = messages.filter(message => message.method === 'session/set_config_option');
+
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(methods.slice(0, promptIndex + 1), [
+    'initialize', 'session/new', 'session/set_config_option', 'session/set_config_option', 'session/prompt'
+  ]);
+  assert.deepEqual(settingCalls.map(message => [message.params.sessionId, message.params.configId, message.params.value]), [
+    ['acp-session-1', 'model-picker', 'candidate-model'],
+    ['acp-session-1', 'reasoning_effort', 'high']
+  ]);
+  assert.deepEqual(messages[promptIndex].params.prompt, [{ type: 'text', text: 'do the work' }]);
+});
+
+test('ACP model discovery reads grouped choices and legacy models without sending a prompt', async t => {
+  const root = await makeTempRoot();
+  const fixture = await writeFixture(root, 'rpc-fixture.mjs', rpcFixtureSource);
+  const cases = [
+    {
+      name: 'config options',
+      session: { configOptions: [
+        { type: 'select', id: 'provider', options: [{ value: 'provider' }] },
+        { type: 'select', id: 'model-picker', category: 'model', options: [
+          { group: 'group', name: 'Group', options: [{ value: 'provider/one', name: 'Model One' }] },
+          { value: 'provider/two', name: 'Model Two' }
+        ] }
+      ] },
+      models: [{ id: 'provider/one', name: 'Model One' }, { id: 'provider/two', name: 'Model Two' }]
+    },
+    {
+      name: 'legacy models',
+      session: { models: { availableModels: [{ modelId: 'provider/legacy', name: 'Legacy Model' }] } },
+      models: [{ id: 'provider/legacy', name: 'Legacy Model' }]
+    }
+  ];
+  for (const [index, { name, session, models }] of cases.entries()) {
+    await t.test(name, async () => {
+      const logPath = path.join(root, `models-${index}.json`);
+      const spawner = createFixtureSpawner(fixture);
+      const adapter = createAcpAdapter({
+        id: 'custom-acp', command: 'custom-command', args: ['--acp'], spawnCommand: spawner.spawnCommand,
+        env: { MOCK_PROTOCOL: 'acp', MOCK_LOG: logPath, MOCK_ACP_SESSION: JSON.stringify(session) }
+      });
+      assert.deepEqual(await adapter.listModels({ timeoutMs: 5000 }), models);
+      assert.equal(spawner.session.command, 'custom-command');
+      assert.deepEqual(spawner.session.args, ['--acp']);
+      const messages = JSON.parse(await fs.promises.readFile(logPath, 'utf8'));
+      assert.deepEqual(messages.map(message => message.method), ['initialize', 'session/new']);
+    });
+  }
 });
 
 test('declarative CLI and ACP definitions preserve substitutions and advertise resume support', async () => {
@@ -743,7 +870,7 @@ test('Windows .cmd and .ps1 npm-style shims preserve quoted and multiline prompt
   const entry = await writeFixture(root, 'entry.mjs', String.raw`
 import fs from 'node:fs';
 fs.writeFileSync(process.env.ARGS_CAPTURE_FILE, JSON.stringify(process.argv.slice(2)));
-process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } }) + '\n');
+process.stdout.write(JSON.stringify({ type: 'result', result: 'ok' }) + '\n');
 `);
   const prompt = 'quotes "stay" literal\nsecond line %PATH% ! &';
   for (const [extension, source] of [
@@ -752,7 +879,7 @@ process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCES
   ]) {
     const shim = path.join(root, `mock-npm.${extension}`);
     await fs.promises.writeFile(shim, source, 'utf8');
-    const adapter = createAgyAdapter({
+    const adapter = createClaudeAdapter({
       command: shim,
       spawnCommand: (...args) => trackChild(spawnAgentProcess(...args))
     });
@@ -781,6 +908,16 @@ test('Antigravity reports model-group quotas and leaves an absent five-hour wind
   ]);
   assert.equal(usage.weeklyRemaining, 0);
   assert.equal(usage.fiveHourRemaining, null);
+});
+
+test('Antigravity adapter supports multi-account via authentication storage slots', () => {
+  const adapter = createAgyAdapter();
+  assert.equal(adapter.capabilities.multiAccount, true);
+  assert.equal(adapter.capabilities.quotaAware, true);
+  assert.deepEqual(adapter.resolveAccountEnv({ home: '/legacy-profile' }), {});
+  assert.deepEqual(adapter.resolveAccountEnv({ authMode: 'isolated' }), { AGY_UNIFIED_LOGIN: 'false' });
+  assert.deepEqual(adapter.resolveAccountUnset({ authMode: 'file' }),
+    ['AGY_UNIFIED_LOGIN', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR', 'AGY_ADC_AUTH']);
 });
 
 test('Command Code converts used credits to remaining quota and preserves a valid partial response', () => {

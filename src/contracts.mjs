@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 export const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 export const ASSETS_DIR = path.join(PACKAGE_ROOT, 'assets');
-export const SCHEMAS_DIR = path.join(ASSETS_DIR, 'schemas');
 export const DEFAULT_PROTOCOL_FILE = path.join(ASSETS_DIR, 'protocols', 'worker-protocol.md');
+export const REPORT_GUIDE_FILE = path.join(ASSETS_DIR, 'protocols', 'report-guide.md');
+export const NO_DELEGATION_FILE = path.join(ASSETS_DIR, 'protocols', 'no-delegation.md');
 export const BIN_PATH = path.join(PACKAGE_ROOT, 'bin', 'ai-companion.mjs');
 
 export const APP_NAME = 'ai-companion';
@@ -35,7 +36,7 @@ export const SANDBOX_MODES = Object.freeze(['read-only', 'workspace-write', 'dan
 
 export const VALID_EFFORTS = Object.freeze(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
-export const SCHEMA_PRESETS = Object.freeze(['code-change', 'investigate', 'test-run', 'review']);
+export const REPORT_STATUSES = Object.freeze(['completed', 'continue', 'needs_input', 'blocked']);
 export const ACCOUNT_PRIORITIES = Object.freeze([1, 2, 3, 4, 5]);
 export const DEFAULT_ACCOUNT_PRIORITY = 3;
 
@@ -49,6 +50,9 @@ export const EVENT_TYPES = Object.freeze({
   TOOL_START: 'tool.start',
   TOOL_END: 'tool.end',
   WARNING: 'warning',
+  KEEPALIVE_STARTED: 'keepalive.started',
+  KEEPALIVE_PING: 'keepalive.ping',
+  KEEPALIVE_STOPPED: 'keepalive.stopped',
   TASK_COMPLETED: 'task.completed',
   TASK_FAILED: 'task.failed',
   TASK_CANCELLED: 'task.cancelled'
@@ -56,6 +60,7 @@ export const EVENT_TYPES = Object.freeze({
 
 export const WARNING_TYPES = Object.freeze({
   WORKER_INACTIVITY: 'worker_inactivity',
+  MISSING_INITIAL_ACTIVITY: 'missing_initial_activity',
   MISSING_INITIAL_REPORT: 'missing_initial_report',
   WORKER_NO_REPORT: 'worker_no_report',
   WATCH_SILENCE: 'watch_silence',
@@ -72,13 +77,23 @@ export const FAILURE_TYPES = Object.freeze({
 });
 
 export const DEFAULT_WATCHDOG = Object.freeze({
-  inactivityMs: 240_000,      // 4m without adapter activity
-  initialReportMs: 240_000,   // 4m without first report
-  noReportMs: 600_000,        // 10m without subsequent report
-  repeatMs: 600_000,          // 10m repeat warning interval
-  exitGraceMs: 30_000,        // 30s lingering handle exit grace
-  silenceTimeoutMs: 600_000   // 10m watcher complete silence threshold
+  inactivityMs: 240_000,       // 4m without adapter activity
+  initialActivityMs: 45_000,   // 45s without first real activity (separate from mid-run inactivityMs)
+  initialReportMs: 240_000,    // 4m without first report
+  noReportMs: 600_000,         // 10m without subsequent report
+  repeatMs: 600_000,           // 10m repeat warning interval
+  exitGraceMs: 30_000,         // 30s lingering handle exit grace
+  silenceTimeoutMs: 600_000    // 10m watcher complete silence threshold
 });
+
+export const DEFAULT_KEEPALIVE = Object.freeze({
+  intervalMs: 45 * 60_000,     // 45m cache refresh interval (before 1h TTL expiry)
+  idleStopMs: 60 * 60_000,     // 60m without active session tasks or activity -> auto stop (matches 1h main-session cache TTL)
+  pollIntervalMs: 30_000,      // 30s state check interval
+  maxPings: 12                 // safety cap (12 pings ~= 9h max)
+});
+
+export const isToolEvent = event => event.type === EVENT_TYPES.TOOL_START || event.type === EVENT_TYPES.TOOL_END;
 
 /**
  * Create a normalized event envelope ready for appending to events.jsonl.
@@ -116,7 +131,6 @@ export function parseProgressMarker(text) {
  * @typedef {object} AdapterCapabilities
  * @property {boolean} streaming
  * @property {boolean} resume
- * @property {'native'|'prompt-enforced'} structuredOutput
  * @property {Array<'read-only'|'workspace-write'|'danger'>} sandboxModes
  * @property {boolean} multiAccount
  * @property {boolean} quotaAware
@@ -132,18 +146,18 @@ export function parseProgressMarker(text) {
  * @property {string | null} effort
  * @property {'read-only'|'workspace-write'|'danger'} sandbox
  * @property {string | null} sessionId - Existing agent session/thread/conversation ID when resuming
- * @property {object | null} schema - Loaded JSON schema object (if any)
- * @property {string | null} schemaPath - Resolved JSON schema file path (if any)
  * @property {string | null} account - Account alias (if any)
  * @property {string | null} accountHome - Account home/profile dir (if any)
+ * @property {object | null} [accountProfile] - Configured account profile
+ * @property {string | null} [accountAuthMode] - Authentication storage mode, when supported
  * @property {Record<string, string>} env - Extra environment variables
  * @property {AbortSignal} signal - Abort signal for cancellation
  * @property {(event: object) => void} emit - Callback to emit normalized adapter events:
  *   - { type: 'session.bound', sessionId: string, transport?: string }
  *   - { type: 'progress.report', text: string }
  *   - { type: 'activity', phase: string, label: string }
- *   - { type: 'tool.start', tool: string, summary?: string }
- *   - { type: 'tool.end', tool: string, summary?: string, ok?: boolean }
+ *   - { type: 'tool.start', tool: string, toolCallId?: string, summary?: string, input?: unknown }
+ *   - { type: 'tool.end', tool: string, toolCallId?: string, summary?: string, input?: unknown, ok?: boolean }
  * @property {(line: string) => void} logRaw - Callback to append raw debug log lines
  */
 
@@ -165,10 +179,13 @@ export function parseProgressMarker(text) {
  * @property {() => Promise<{ available: boolean, binary?: string, version?: string, reason?: string }>} checkAvailability
  * @property {(ctx: AdapterExecutionContext) => Promise<AdapterExecutionResult>} execute
  * @property {(failure: { message?: string, code?: string, httpStatus?: number, rawInfo?: unknown, rawLog?: string }) => { type: string, usageLimit: boolean, retryable: boolean, action: string, message?: string }} [classifyFailure]
- * @property {(accountConfig: { alias: string, home: string }) => Record<string, string>} [resolveAccountEnv]
+ * @property {(accountConfig: { alias: string, home?: string | null, authMode?: string }) => Record<string, string>} [resolveAccountEnv]
+ *   Returns environment settings for the selected profile or auth storage mode.
+ * @property {(accountConfig: { alias: string, home?: string | null, authMode?: string }) => string[]} [resolveAccountUnset]
+ *   Returns inherited environment keys to remove for the selected account.
  * @property {object} [quotaProvider] - Optional QuotaProvider:
  *   - readServerUsageAsync({ config, homeDir, cacheFile, warn }) => Promise<object|null> (optional)
- *   - readAccountUsage({ alias, home, serverPools, now, warnings }) => usage object or promise
+ *   - readAccountUsage({ alias, home, account, serverPools, now, warnings }) => usage object or promise
  *     Usage contains source, fiveHourRemaining, weeklyRemaining, fiveHourReset, weeklyReset,
  *     and optional groups with a name and the same window fields.
  */
@@ -186,9 +203,8 @@ export function parseProgressMarker(text) {
  * @property {'read-only'|'workspace-write'|'danger'} sandbox
  * @property {string} cwd
  * @property {string | null} owner
- * @property {string | null} schema - Raw schema preset or path
- * @property {string | null} schemaPath - Resolved schema file path
  * @property {boolean} noProtocol
+ * @property {boolean} noDelegation - Role forbids the worker from using the ai-subagent skill
  * @property {string | null} agentSessionId - Native agent thread/session/conversation ID
  * @property {number | null} pid - Worker process PID
  * @property {string | null} pidCreatedAt - Process creation timestamp for PID reuse protection

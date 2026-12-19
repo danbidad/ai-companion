@@ -58,9 +58,11 @@ export function createCommandCodeQuotaProvider(fetchUsage = fetch) {
       } catch {
         throw new Error('Command Code usage API returned invalid JSON.');
       }
-      return parseCommandCodeQuota(payload, reason => warnings.push({
+      const usage = parseCommandCodeQuota(payload, reason => warnings.push({
         type: WARNING_TYPES.USAGE_LOOKUP_FAILED, source: 'server', account: alias, reason
       }));
+      const identity = [auth.userName, auth.email].find(value => typeof value === 'string' && value.trim())?.trim();
+      return { ...usage, ...(identity ? { identity } : {}) };
     }
   };
 }

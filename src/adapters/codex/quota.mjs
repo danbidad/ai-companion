@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { APP_NAME, APP_VERSION, WARNING_TYPES } from '../../contracts.mjs';
-import { stripBom } from '../../utils/fs.mjs';
+import { resolveHomeDir } from '../../core/config.mjs';
+import { readJsonSafe, stripBom } from '../../utils/fs.mjs';
 import { spawnAgentProcess } from '../common.mjs';
 import { runStdioRpc } from '../stdio-rpc.mjs';
 
@@ -86,6 +86,7 @@ export async function fetchAccountRateLimits({
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('Codex quota request timed out')), timeoutMs);
   timer.unref?.();
+  let limits;
   try {
     const response = await runStdioRpc({ cwd: process.cwd(), signal: controller.signal }, {
       command,
@@ -103,13 +104,17 @@ export async function fetchAccountRateLimits({
         controller.signal.throwIfAborted();
         rpc.notify('initialized', {});
         const result = await rpc.request('account/rateLimits/read', null);
-        return { ok: true, result };
+        limits = parseCodexRateLimits(result);
+        const accountResult = await rpc.request('account/read', { refreshToken: false }).catch(() => null);
+        const email = accountResult?.account?.email;
+        if (typeof email === 'string' && email.trim()) limits.identity = email.trim();
+        return { ok: true };
       }
     });
-    if (!response?.ok) {
+    if (!response?.ok && !limits) {
       throw new Error(response?.failure?.message || 'Codex app-server quota request failed');
     }
-    return parseCodexRateLimits(response.result);
+    return limits;
   } finally {
     clearTimeout(timer);
   }
@@ -154,7 +159,7 @@ async function mapWithConcurrency(items, limit, worker) {
 
 export async function readServerUsageAsync({
   config, accounts, aliases,
-  homeDir = process.env.AI_COMPANION_HOME || path.join(os.homedir(), '.ai-companion'),
+  homeDir = resolveHomeDir(),
   cacheFile = path.join(homeDir, 'codex-usage-cache.json'),
   warn = () => {}, run = runQuotaCommand, fetchAccount = fetchAccountRateLimits,
   command = 'codex', spawnCommand = spawnAgentProcess,
@@ -229,6 +234,7 @@ export async function readServerUsageAsync({
       const limits = await fetchAccount({ command, home, spawnCommand, timeoutMs });
       pools[`codex/${alias}/codex_5h`] = limits.codex_5h;
       pools[`codex/${alias}/codex_weekly`] = limits.codex_weekly;
+      if (limits.identity) pools[`codex/${alias}/identity`] = limits.identity;
     } catch (error) {
       const reason = diagnostic(error.message ?? error);
       errors.push(`${alias}: ${reason}`);
@@ -318,13 +324,30 @@ export function lastRateLimits(file) {
   }
 }
 
+function readCodexLocalIdentity(home) {
+  if (!home) return null;
+  try {
+    const token = readJsonSafe(path.join(home, 'auth.json'))?.tokens?.id_token;
+    if (typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 3 || !/^[A-Za-z0-9_-]+$/.test(parts[1])) return null;
+    const { email } = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return typeof email === 'string' ? email.trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readAccountUsage({ alias, home, serverPools, now = Date.now(), warnings = [] }) {
+  const serverIdentity = serverPools?.[`codex/${alias}/identity`];
+  const identity = (typeof serverIdentity === 'string' && serverIdentity.trim()) || readCodexLocalIdentity(home);
   function usage(source, five = null, week = null) {
     const remaining = window => !window || (Number.isFinite(window.resets_at) && window.resets_at <= now / 1000)
       ? 100 : window.remaining_percent ?? 100 - window.used_percent;
     return {
       account: alias, fiveHourRemaining: remaining(five), weeklyRemaining: remaining(week),
-      fiveHourReset: five?.resets_at ?? null, weeklyReset: week?.resets_at ?? null, source
+      fiveHourReset: five?.resets_at ?? null, weeklyReset: week?.resets_at ?? null, source,
+      ...(identity ? { identity } : {})
     };
   }
   const five = serverPools?.[`codex/${alias}/codex_5h`];

@@ -6,6 +6,7 @@ import { atomicWriteJsonSync, atomicWriteTextSync, ensureDirSync, readJsonSafe, 
 import { acquirePidLockSync } from '../utils/lock.mjs';
 import { getProcessCreationTime, isProcessAlive, isSameProcessAlive, matchesCreationTime } from '../utils/process.mjs';
 import { resolveHomeDir } from './config.mjs';
+import { ensureSession, resolveResultDocPath } from './sessions.mjs';
 
 const startingGraceMs = 60_000;
 const active = meta => meta.status === TASK_STATUS.RUNNING || meta.status === TASK_STATUS.STARTING;
@@ -99,16 +100,28 @@ export function createTask(metaInput, promptText, { homeDir = resolveHomeDir() }
     }
 
     const now = new Date().toISOString();
+    const sessionInfo = metaInput?.session
+      ? ensureSession(metaInput.session, { cwd: metaInput?.cwd ?? process.cwd(), homeDir })
+      : null;
+    const resultDoc = sessionInfo
+      ? (metaInput?.resultDoc ?? resolveResultDocPath({
+          sessionId: sessionInfo.sessionId, docName: metaInput?.doc ?? null,
+          role: metaInput?.role ?? null, taskId, runNumber: 1, homeDir
+        }))
+      : null;
     const meta = {
       status: TASK_STATUS.STARTING, agent: 'codex', role: null, account: null,
       accountHome: null, model: null, effort: null, sandbox: 'read-only', cwd: process.cwd(),
-      owner: null, schema: null, schemaPath: null, noProtocol: false, agentSessionId: null,
+      owner: null, noProtocol: false, noDelegation: false, agentSessionId: null,
+      session: null, sessionDir: null, doc: null, docOnly: false, resultDoc: null, keepAlive: null,
       pid: null, pidCreatedAt: null, phase: TASK_STATUS.STARTING, lastMessage: null,
       progress: null, warningCount: 0, lastWarning: null, startedAt: null, completedAt: null,
       exitCode: null, errorMessage: null, selection: null,
       ...metaInput,
+      ...(sessionInfo ? { session: sessionInfo.sessionId, sessionDir: sessionInfo.dir, resultDoc } : {}),
       taskId, createdAt: now, updatedAt: now, runCount: 1,
-      runs: [{ run: 1, promptFile: promptName(1), startedAt: metaInput?.startedAt ?? now,
+      runs: [{ run: 1, promptFile: promptName(1), resultDoc, startedAt: metaInput?.startedAt ?? now,
+        quotaStartedAt: metaInput?.startedAt ?? null,
         completedAt: metaInput?.completedAt ?? null, status: metaInput?.status ?? TASK_STATUS.STARTING,
         exitCode: metaInput?.exitCode ?? null }]
     };
@@ -148,7 +161,7 @@ function eventPatch(event, meta) {
     case EVENT_TYPES.TOOL_START:
       return {
         phase: event.phase ?? 'running',
-        lastMessage: meta.lastMessage ?? event.summary ?? event.tool ?? null
+        lastMessage: meta.lastMessage ?? event.toolCallId ?? null
       };
     case EVENT_TYPES.ACTIVITY: {
       const label = event.label ?? event.message;
@@ -270,7 +283,19 @@ export function addRunPrompt(taskId, runNumber, promptText, { homeDir = resolveH
   return file;
 }
 
-export function listTasks({ homeDir = resolveHomeDir(), status, agent, cwd, owner, limit, runningOnly = false } = {}) {
+export function cutoffMsForDays(days, now = Date.now()) {
+  if (!Number.isInteger(days) || days < 1) return null;
+  const today = new Date(now);
+  return today.setHours(0, 0, 0, 0) - (days - 1) * 86_400_000;
+}
+
+export function listTasks({
+  homeDir = resolveHomeDir(), status, agent, role, account, cwd, owner, days, since, query, limit, runningOnly = false, now
+} = {}) {
+  const cutoffMs = since !== undefined
+    ? (typeof since === 'number' ? since : Date.parse(since))
+    : cutoffMsForDays(days, now);
+  const search = typeof query === 'string' ? query.trim().toLowerCase() : '';
   const requestedPath = cwd == null ? null : path.resolve(cwd);
   const sameCwd = value => {
     if (typeof value !== 'string') return false;
@@ -291,6 +316,10 @@ export function listTasks({ homeDir = resolveHomeDir(), status, agent, cwd, owne
     (!runningOnly || active(meta)) && (status === undefined || meta.status === status)
     && (agent === undefined || meta.agent === agent) && (requestedPath === null || sameCwd(meta.cwd))
     && (owner === undefined || meta.owner === owner)
+    && (role === undefined || meta.role === role) && (account === undefined || meta.account === account)
+    && (!Number.isFinite(cutoffMs) || active(meta) || Date.parse(meta.updatedAt ?? meta.createdAt ?? '') >= cutoffMs)
+    && (!search || [meta.taskId, meta.agent, meta.account, meta.role].some(value =>
+      typeof value === 'string' && value.toLowerCase().includes(search)))
   ).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)
     || b.createdAt.localeCompare(a.createdAt) || b.taskId.localeCompare(a.taskId));
   return limit === undefined ? result : result.slice(0, Math.max(0, limit));

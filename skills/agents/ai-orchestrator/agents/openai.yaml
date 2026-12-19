@@ -1,0 +1,6 @@
+interface:
+  display_name: "AI Orchestrator"
+  short_description: "aic로 여러 에이전트·계정에 작업을 나눠 맡기고 검수"
+
+policy:
+  allow_implicit_invocation: false

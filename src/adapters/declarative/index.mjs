@@ -3,7 +3,7 @@ import { createAcpAdapter } from '../acp/index.mjs';
 import { asOutput, checkBinaryAvailability, classifyCommonFailure, failureInfo } from '../common.mjs';
 import { parseJsonLine, runCli } from '../cli-process.mjs';
 
-const variables = ['prompt', 'cwd', 'model', 'effort', 'sessionId', 'sandbox', 'schemaPath'];
+const variables = ['prompt', 'cwd', 'model', 'effort', 'sessionId', 'sandbox'];
 const template = /\{\{\s*(\w+)\s*\}\}/g;
 
 function getField(value, field) {
@@ -17,12 +17,27 @@ function getField(value, field) {
 }
 
 export function createDeclarativeAdapter(def) {
+  const adapter = createAdapter(def);
+  const { accountHomeEnv, accountArgs = [] } = def;
+  const { spawnCommand, ...connection } = def;
+  adapter.connection = connection;
+  if (accountHomeEnv || accountArgs.some(arg => arg.includes('{{home}}'))) {
+    adapter.capabilities.multiAccount = true;
+    if (accountHomeEnv) adapter.resolveAccountEnv = ({ home }) => ({ [accountHomeEnv]: home });
+    const execute = adapter.execute;
+    adapter.execute = ctx => execute({ ...ctx, accountArgs: ctx.accountHome
+      ? accountArgs.map(arg => arg.replaceAll('{{home}}', () => ctx.accountHome)) : [] });
+  }
+  return adapter;
+}
+
+function createAdapter(def) {
   if (def?.type === 'acp') return createAcpAdapter(def);
   if (def?.type !== 'cli') throw new TypeError('Expected a CLI or ACP adapter definition');
   const {
     id, displayName = id, command, args = [], resumeArgs = [], promptViaStdin = false,
     outputFormat = 'text', sessionIdField = 'session_id', outputField, env = {},
-    sandboxModes = SANDBOX_MODES, spawnCommand
+    sandboxModes = SANDBOX_MODES, spawnCommand, versionArgs
   } = def;
   if (typeof id !== 'string' || !id.trim() || typeof command !== 'string' || !command.trim()
     || ![args, resumeArgs].every(parts => Array.isArray(parts) && parts.every(part => typeof part === 'string'))
@@ -34,14 +49,14 @@ export function createDeclarativeAdapter(def) {
     capabilities: {
       streaming: true,
       resume: resumeArgs.length > 0 || args.some(arg => /\{\{\s*sessionId\s*\}\}/.test(arg)),
-      structuredOutput: 'prompt-enforced',
       sandboxModes: [...sandboxModes], multiAccount: false, quotaAware: false
     },
-    checkAvailability: () => checkBinaryAvailability(command),
+    checkAvailability: () => checkBinaryAvailability(command, versionArgs, { env: { ...process.env, ...env } }),
     classifyFailure: classifyCommonFailure,
     async execute(ctx) {
       const substitute = part => part.replace(template, (match, key) => variables.includes(key) ? ctx[key] ?? '' : match);
-      const argv = [...args, ...(ctx.sessionId ? resumeArgs : [])].map(substitute);
+      const argv = [...(ctx.accountArgs ?? []), ...args.map(substitute),
+        ...(ctx.sessionId ? resumeArgs.map(substitute) : [])];
       const executionEnv = {
         ...process.env, ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, substitute(String(value))])),
         ...ctx.env

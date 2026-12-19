@@ -4,7 +4,7 @@
  * Every command, option, and topic carries a description, examples, related entries, and search keywords so that
  * humans and AI agents can find the right feature with `aic help <keyword>` or dump everything with `aic help all`.
  */
-import { SANDBOX_MODES, SCHEMA_PRESETS, TASK_STATUS, VALID_EFFORTS, WARNING_TYPES } from '../contracts.mjs';
+import { REPORT_STATUSES, SANDBOX_MODES, TASK_STATUS, VALID_EFFORTS, WARNING_TYPES } from '../contracts.mjs';
 import { canonicalCommand, closest, commandAliases, commands, optionSpecs } from './args.mjs';
 
 const BUILTIN_AGENTS = 'codex, claude, agy, opencode, copilot, command-code';
@@ -13,21 +13,26 @@ const STATUSES = Object.values(TASK_STATUS).join(', ');
 /** Default option descriptions. Commands may override them in commandDocs[command].options. */
 export const optionDocs = {
   agent: `Agent adapter to run (${BUILTIN_AGENTS}, or a custom adapter id). Overrides the role's agent. List with: aic agents.`,
-  role: 'Role preset from roles.json that supplies agent, model, effort, sandbox, schema, and instructions. List with: aic roles.',
-  model: 'Model name passed to the agent. Overrides the role and agent default.',
-  effort: `Reasoning effort: ${VALID_EFFORTS.join(', ')}. Overrides the role and agent default.`,
+  role: 'Role preset from roles.json that supplies agent, model, effort, sandbox, and instructions. List with: aic roles.',
+  model: 'Model name passed to the agent (required unless provided by --role; no default).',
+  effort: `Reasoning effort: ${VALID_EFFORTS.join(', ')} (required unless provided by --role; no default).`,
   'prompt-file': 'Read the prompt from a file instead of positional text. Stdin is used when neither is given.',
   detach: 'Start the task in a background worker, print the task ID, and return immediately. Follow up with aic watch.',
   cwd: 'Working directory for the agent (default: current directory, or the role/config cwd).',
-  sandbox: `Sandbox mode: ${SANDBOX_MODES.join(', ')} (default: role value, else read-only). Mutually exclusive with --write/--danger.`,
+  sandbox: `Sandbox mode: ${SANDBOX_MODES.join(', ')} (required unless provided by --role; no default). Mutually exclusive with --write/--danger.`,
   write: 'Shortcut for --sandbox workspace-write (agent may edit files in the working directory).',
   danger: 'Shortcut for --sandbox danger (no sandbox; agent may run any command). Use with care.',
-  schema: `Require structured JSON output. Preset (${SCHEMA_PRESETS.join(', ')}) or a path to a JSON Schema file. See: aic help schemas.`,
   account: 'Use exactly this account alias. Cannot be combined with --pool, --exclude, or --exclude-orchestrator.',
   pool: 'Comma-separated account aliases to choose from (quota-aware selection). Example: --pool worker-a,worker-b.',
   exclude: 'Comma-separated account aliases never to use. Example: --exclude worker-a.',
   'exclude-orchestrator': 'Never pick the account the calling orchestrator itself is logged in with (avoids draining its quota).',
   'no-protocol': 'Do not inject the worker reporting protocol ([진행 n/N] progress lines) into the prompt. Useful for simple CLIs.',
+  session: 'Explicit session workspace ID override. Normally omitted because --doc auto-detects the current host chat session ID.',
+  doc: 'Save this task result as a markdown file inside ~/.agents/.ai-companion/sessions/<hostSessionId>/ (auto-creates the workspace from the current chat session ID).',
+  'doc-only': 'With --doc, save the final report to resultDoc and omit rawOutput (null) from JSON/MCP responses, returning only reportStatus, reportSummary, and resultDoc.',
+  'keep-alive': 'Automatically refresh this task\'s prompt cache while its session is active, stopping once idle (use --no-keep-alive to disable).',
+  'keep-alive-interval-ms': 'Cache refresh ping interval in ms when keep-alive is active (default 2700000 = 45m).',
+  'keep-alive-idle-ms': 'Auto-stop keep-alive after this many ms with no active workers or activity in the session (default 3600000 = 60m).',
   json: 'Print machine-readable JSON instead of human-readable text.',
   owner: 'Free-form owner tag stored on the task. Filter later with aic ps --owner <id>.',
   'dry-run': 'Resolve role, agent, model, sandbox, and account selection, print the plan, and do not start anything.',
@@ -35,7 +40,10 @@ export const optionDocs = {
   all: 'Remove the default limit of 20 tasks.',
   status: `Filter by task status: ${STATUSES}.`,
   limit: 'Maximum number of tasks to list (default 20).',
+  days: 'Include this many local calendar days, including today, plus active tasks.',
+  query: 'Search task ID, agent, account, or role by case-insensitive substring.',
   follow: 'Keep streaming new log lines until the task finishes (Ctrl+C to stop). -f is accepted for logs.',
+  'tool-call': 'Print the stored details for a single tool call ID.',
   raw: 'Show the raw adapter output instead of normalized events / structured JSON.',
   any: 'Return as soon as ANY watched task finishes (default). Use --no-any or --all to wait for all.',
   'wake-on-alert': 'Also return on the first progress report (initial_report), warnings, and silence timeouts, not only on completion.',
@@ -47,7 +55,6 @@ export const optionDocs = {
   port: 'Dashboard port (default 47821; a free port is chosen if it is busy).',
   host: 'Dashboard bind address (default 127.0.0.1).',
   'no-open': 'Do not open a browser automatically; just print the URL.',
-  'no-import-codex': 'Do not import accounts from the legacy codex-orchestrator accounts.json.',
   force: 'Overwrite existing config.json, roles.json, and accounts.json with defaults.',
   help: 'Show help for this command.',
   version: 'Print the aic version.',
@@ -69,32 +76,32 @@ export const commandDocs = {
       'Sends a prompt to an agent (Codex, Claude Code, Antigravity, ACP agents, or custom adapters).',
       'Without --detach the command blocks, streams progress to stderr, prints the final result to stdout,',
       'and exits with the agent\'s exit code. With --detach it prints the task ID and the watch commands to use next.',
-      'Settings resolve in this order: explicit option > role > agent defaults (config.json) > global defaults.',
+      'Settings resolve in this order: explicit option > role. agent, model, effort, and sandbox are all required (no defaults); missing values fail immediately.',
       'Prompt source order: positional text > --prompt-file > stdin. Put text starting with "-" after "--".'
     ],
     options: {
       json: 'Print JSON. Blocking: { task, result }. With --detach: { taskId, pid, agent, ..., watchCommand }.'
     },
     examples: [
-      ['aic run -a codex "Summarize the entry points of this repo"', 'Blocking run with an explicit agent'],
+      ['aic run -a codex -m gpt-6.2-sol -e medium --sandbox read-only "Summarize the entry points"', 'Direct run with all 4 required options'],
       ['aic run -r explore "Find where config files are loaded"', 'Use a role preset (see aic roles)'],
       ['aic run -d --json -r implement "Add input validation to the parser"', 'Background task; parse taskId from JSON'],
-      ['aic run -r review --schema review -f prompt.md', 'Prompt from file with structured review output'],
-      ['git diff | aic run -a claude "Review this diff"', 'Prompt from stdin plus text'],
+      ['aic run -r hard -e high -f prompt.md', 'Use a role preset and override effort'],
+      ['git diff | aic run -r explore "Review this diff"', 'Prompt from stdin plus text'],
       ['aic run --dry-run --json -r implement "x"', 'Preview the resolved plan and account without running'],
-      ['aic run -a codex --pool worker-a,worker-b --exclude-orchestrator "..."', 'Restrict account selection'],
-      ['aic run -- "--literal text starting with dashes"', 'Pass option-like prompt text']
+      ['aic run -r hard --pool worker-a,worker-b --exclude-orchestrator "..."', 'Restrict account selection'],
+      ['aic run -r explore -- "--literal text starting with dashes"', 'Pass option-like prompt text']
     ],
-    related: ['resume', 'watch', 'result', 'roles', 'agents', 'sandbox', 'schemas', 'accounts-routing'],
+    related: ['resume', 'watch', 'result', 'roles', 'agents', 'sandbox', 'reports', 'accounts-routing'],
     keywords: ['start', 'delegate', 'task', 'prompt', 'execute', 'spawn', 'background', 'detach', 'worker', 'subagent',
-      'model', 'effort', 'sandbox', 'schema', 'account', 'dry-run', 'stdin', 'prompt-file', '실행', '위임', '작업', '시작',
+      'model', 'effort', 'sandbox', 'account', 'dry-run', 'stdin', 'prompt-file', '실행', '위임', '작업', '시작',
       '백그라운드', '프롬프트', '모델', '권한', '스키마', '계정']
   },
   resume: {
     group: 'run',
     details: [
       'Continues the original task, reusing its agent session when the adapter supports resume.',
-      'The previous agent, account, model, effort, sandbox, cwd, schema, and role are reused unless overridden.',
+      'The previous agent, account, model, effort, sandbox, cwd, and role are reused unless overridden.',
       'Changing --agent or --account (or rerouting with --pool/--exclude) starts a fresh agent session.',
       'Works on finished tasks too; each resume adds a new run (#2, #3, ...) to the same task ID.'
     ],
@@ -103,12 +110,42 @@ export const commandDocs = {
       ['aic resume -d TASK_ID', 'Continue in the background'],
       ['aic resume TASK_ID -m gpt-6.2-sol -e high', 'Resume with a stronger model']
     ],
-    related: ['run', 'show', 'watch', 'accounts-routing', 'schemas'],
+    related: ['run', 'show', 'watch', 'accounts-routing', 'reports'],
     keywords: ['continue', 'follow-up', 'followup', 'session', 'again', 'retry', 'reply', '이어서', '재개', '계속', '추가 지시']
+  },
+  session: {
+    group: 'run',
+    details: [
+      'Inspects per-session document directories under ~/.agents/.ai-companion/sessions/<sessionId>/.',
+      'Sessions are created automatically whenever run/resume is called with --doc <filename>, keyed by the',
+      'current host chat session ID (Antigravity, Codex, Claude Code, OpenCode, or MCP session).'
+    ],
+    examples: [
+      ['aic session list --json', 'List recent auto-created session workspaces'],
+      ['aic session path', 'Print the document workspace path for the current host chat session'],
+      ['aic session path SESSION_ID', 'Print the absolute path of a specific session directory']
+    ],
+    related: ['run', 'resume', 'result', 'config'],
+    keywords: ['session', 'workspace', 'document', 'doc', 'handoff', 'artifact', '세션', '문서', '공유', '전달']
+  },
+  keepalive: {
+    group: 'monitor',
+    details: [
+      'Inspects or stops automatic prompt-cache keep-alive for a task (enabled by default for the architect role when run with --session).',
+      'Keep-alive sends a minimal cache-refresh ping before the 1-hour TTL expires while the session still has active work,',
+      'and automatically stops when the task reaches status "done", is cancelled, or the session becomes idle.'
+    ],
+    examples: [
+      ['aic keepalive status TASK_ID --json', 'Inspect keep-alive status, ping count, and stop reason'],
+      ['aic keepalive stop TASK_ID', 'Stop automatic keep-alive immediately']
+    ],
+    related: ['run', 'resume', 'session', 'show'],
+    keywords: ['keepalive', 'keep-alive', 'cache', 'ping', 'ttl', 'architect', '캐시', '유지', '핑']
   },
   ps: {
     group: 'monitor',
-    details: ['Lists tasks, newest first. Shows the 20 most recent unless --all or --limit is given.',
+    details: ['Lists tasks updated today or yesterday plus active tasks, newest first by default.',
+      'Use --all for full history, --days N to set the date range, or --limit N by itself to cap results across all dates.',
       `Status values: ${STATUSES}.`],
     examples: [
       ['aic ps --running', 'Active tasks only'],
@@ -117,7 +154,9 @@ export const commandDocs = {
       ['aic ps --owner my-session', 'Tasks started with --owner my-session']
     ],
     options: { cwd: 'Only tasks whose working directory is this path.', agent: 'Only tasks run by this agent id.',
-      owner: 'Only tasks tagged with this --owner value.' },
+      owner: 'Only tasks tagged with this --owner value.', role: 'Only tasks with this role name.',
+      account: 'Only tasks with this account alias.', all: 'Include all dates without a default result limit.',
+      limit: 'Maximum number of matching tasks (default 20 with --running alone).' },
     related: ['show', 'top', 'gc'],
     keywords: ['list', 'tasks', 'status', 'running', 'history', 'find task', 'task id', '목록', '상태', '작업 목록']
   },
@@ -132,6 +171,7 @@ export const commandDocs = {
   logs: {
     group: 'monitor',
     details: ['Prints normalized task events (progress reports, tool calls, warnings, completion).',
+      'Tool events show their call IDs. Use --tool-call ID to look up the recorded details.',
       '--raw prints the raw adapter log instead. --follow keeps streaming until the task ends.'],
     examples: [['aic logs -f TASK_ID', 'Stream events live'], ['aic logs --raw TASK_ID', 'Raw adapter log for debugging'],
       ['aic logs -f --raw TASK_ID', 'Stream the raw log']],
@@ -162,12 +202,12 @@ export const commandDocs = {
   },
   result: {
     group: 'monitor',
-    details: ['Prints the final output of the latest run. When a schema was used, prints the validated JSON;',
+    details: ['Prints the final report of the latest run. Use --json for reportStatus, reportSummary, and resultDoc;',
       '--raw prints the agent\'s final text instead. Fails if the task has no result yet.'],
-    options: { json: 'Print the full result record (rawOutput, structuredOutput, exitCode, errorMessage, ...).' },
+    options: { json: 'Print the full result record (reportStatus, reportSummary, rawOutput, resultDoc, exitCode, errorMessage, ...).' },
     examples: [['aic result TASK_ID', 'Final answer'], ['aic result TASK_ID --json', 'Full result record'],
       ['aic result TASK_ID --raw', 'Raw final text even if structured output exists']],
-    related: ['show', 'watch', 'resume', 'schemas'],
+    related: ['show', 'watch', 'resume', 'reports'],
     keywords: ['output', 'answer', 'final', 'response', 'structured', '결과', '출력', '응답']
   },
   cancel: {
@@ -202,15 +242,15 @@ export const commandDocs = {
   },
   roles: {
     group: 'config',
-    details: ['Lists role presets (agent, model, effort, sandbox, schema, description) from defaults and roles.json.',
+    details: ['Lists role presets (agent, model, effort, sandbox, description) from defaults and roles.json.',
       'Use a role with run -r <name>. See: aic help config.'],
     examples: [['aic roles', 'Table of roles'], ['aic roles --json', 'Includes instructions and quotaCost5h']],
     related: ['run', 'agents', 'init', 'roles-config'],
-    keywords: ['role', 'preset', 'profile', 'explore', 'implement', 'review', 'create-test', 'verify-ui', '역할', '프리셋']
+    keywords: ['role', 'preset', 'profile', 'explore', 'implement', 'create-test', 'verify-ui', '역할', '프리셋']
   },
   agents: {
     group: 'config',
-    details: ['Lists registered adapters (built-in and ~/.ai-companion/adapters/), whether their CLI is installed,',
+    details: ['Lists registered adapters (built-in and ~/.agents/.ai-companion/adapters/), whether their CLI is installed,',
       'version, and capabilities (streaming, resume, multiAccount, quotaAware, structured output mode).'],
     examples: [['aic agents', 'Check which agents are usable'], ['aic agents --json', 'Machine-readable capabilities']],
     related: ['accounts', 'roles', 'adapters'],
@@ -219,7 +259,8 @@ export const commandDocs = {
   },
   accounts: {
     group: 'config',
-    details: ['Lists account aliases and their home/profile directories per agent (from accounts.json).',
+    details: ['Lists account aliases and profile directories.',
+      'For agy, assign a separate home and authMode: file to each additional account.',
       'See: aic help accounts-routing.'],
     examples: [['aic accounts', 'All agents'], ['aic accounts codex', 'One agent']],
     related: ['shell', 'quota', 'run', 'accounts-routing'],
@@ -235,7 +276,8 @@ export const commandDocs = {
     ],
     examples: [
       ['aic shell codex worker-a', 'Open the Codex profile, then run codex --help inside the shell'],
-      ['aic shell claude default', 'Open the default Claude Code profile']
+      ['aic shell claude default', 'Open the default Claude Code profile'],
+      ['aic shell agy worker-b', 'Open a shell in the configured account home']
     ],
     related: ['accounts', 'quota', 'accounts-routing'],
     keywords: ['account', 'profile', 'terminal', 'login', 'relogin', 'status', 'config', '계정', '재로그인']
@@ -257,9 +299,9 @@ export const commandDocs = {
   },
   init: {
     group: 'setup',
-    details: ['Creates config.json, roles.json, and accounts.json in the data directory (default ~/.ai-companion).',
+    details: ['Creates config.json, roles.json, and accounts.json in the data directory (default ~/.agents/.ai-companion).',
       'Existing files are kept unless --force is given.'],
-    examples: [['aic init', 'Create default config'], ['aic init --force --no-import-codex', 'Reset without importing accounts']],
+    examples: [['aic init', 'Create default config'], ['aic init --force', 'Overwrite existing config with defaults']],
     related: ['roles', 'accounts', 'config'],
     keywords: ['setup', 'install', 'configure', 'initialize', 'reset', '설정', '초기화', '설치']
   },
@@ -292,7 +334,7 @@ export const topics = {
       '',
       'Run tasks in parallel and collect results (orchestrator pattern):',
       '  aic run -d --json -r explore "Investigate A"        # -> taskId ID1',
-      '  aic run -d --json -r review  "Review B"             # -> taskId ID2',
+      '  aic run -d --json -r hard "Review B" # -> taskId ID2',
       '  aic watch ID1 ID2 --wake-on-alert --json            # returns on first finish/alert',
       '  aic result ID1                                      # read finished output',
       '  aic watch ID2 --wake-on-alert --json                # keep waiting on the rest',
@@ -301,10 +343,10 @@ export const topics = {
       '  aic resume ID1',
       '',
       'Let an agent edit files:',
-      '  aic run --write -a codex "Rename foo to bar across src/"',
+      '  aic run -a codex -m gpt-6.2-sol -e medium --write "Rename foo to bar across src/"',
       '',
       'Get structured JSON output:',
-      '  aic run --schema code-change -r implement "..." && aic result ID --json',
+      '  aic run -r implement --doc report.md "..." && aic result ID --json',
       '',
       'Check what would run without running it:',
       '  aic run --dry-run --json -r implement "..."',
@@ -313,7 +355,7 @@ export const topics = {
       '  aic ps --running ; aic show ID ; aic logs -f ID',
       '',
       'Stop a task:  aic cancel ID --reason "..."',
-      'Pick accounts: aic quota codex ; aic run --pool a,b --exclude-orchestrator ...',
+      'Pick accounts: aic quota codex ; aic run -r hard --pool a,b --exclude-orchestrator ...',
       'Monitor visually: aic top   (terminal)   |   aic ui   (browser)'
     ]
   },
@@ -328,7 +370,7 @@ export const topics = {
       '  watch command again - the cursor is saved, so no event is reported twice.',
       '- When one task finishes (status completed/failed), read it with aic result <id> and drop it from the watch list.',
       '- Check exit codes: see aic help exit-codes.',
-      '- Discover capabilities first: aic roles --json, aic agents --json, aic quota <agent> --json.',
+      '- Discover capabilities first: aic roles, aic agents --json, aic quota <agent> --json.',
       '- Use --dry-run --json to validate options before starting expensive work.',
       '- Use --exclude-orchestrator so workers do not consume the account you are running on.',
       '- Prefer the MCP server when your host supports MCP: aic help mcp-tools.',
@@ -340,32 +382,32 @@ export const topics = {
     keywords: ['configuration', 'settings', 'file', 'json', 'default', 'precedence', 'home', 'directory',
       'AI_COMPANION_HOME', '설정', '환경 변수', '경로'],
     body: [
-      'Data directory: ~/.ai-companion (override with AI_COMPANION_HOME). Created by aic init.',
-      '  config.json     defaultAgent, defaultSandbox, watchdog, agents.<id>.{defaultModel, defaultEffort, ...}',
+      'Data directory: ~/.agents/.ai-companion (override with AI_COMPANION_HOME). Created by aic init.',
+      '  config.json     watchdog, roleOrder, agents.<id>.{accounts, quotaCommand, ...}',
       '  roles.json      role presets (see aic help roles-config)',
       '  accounts.json   per-agent account aliases (see aic help accounts-routing)',
       '  adapters/       custom adapters (see aic help adapters)',
       '  tasks/<id>/     meta.json, events.jsonl, result.json, raw.log, prompts',
       '',
       'Precedence for each setting (first defined wins):',
-      '  command-line option > role > agents.<agent> defaults > top-level config defaults > built-in default',
-      'Built-in defaults: agent codex, sandbox read-only.',
+      '  command-line option > role',
+      'No fallback defaults exist for agent, model, effort, or sandbox; omitting any required value errors immediately.',
       'User files are merged over built-in defaults; set a role or account to null to remove it.',
       'Edit visually with aic ui (config editor) or by hand. Validate with aic roles / aic agents / aic run --dry-run.'
     ]
   },
   'roles-config': {
     summary: 'Defining role presets in roles.json.',
-    keywords: ['role', 'preset', 'roles.json', 'instructions', 'quotaCost5h', '역할 설정'],
+    keywords: ['role', 'preset', 'roles.json', 'instructions', 'quotaCost5h', 'noDelegation', '역할 설정', '재위임'],
     body: [
-      'roles.json maps role names to presets. Fields (all optional):',
+      'roles.json maps role names to presets. agent, model, effort, and sandbox are required to run without CLI overrides:',
       `  description, agent, model, effort (${VALID_EFFORTS.join('|')}), sandbox (${SANDBOX_MODES.join('|')}),`,
-      '  schema (preset or path), instructions (text prepended to every prompt), quotaCost5h (estimated % of',
-      '  5h quota, used for account routing), cwd, account, pool, exclude, excludeOrchestrator, noProtocol.',
-      'Per-agent overrides: config.json agents.<agent>.roles.<role> overrides fields when that agent runs the role.',
-      'Built-in roles: explore, implement, review, create-test, verify-ui, hard, normal, light (aic roles shows current values).',
+      '  instructions (text prepended to every prompt), quotaCost5h (estimated % of',
+      '  5h quota, used for account routing), cwd, account, pool, exclude, excludeOrchestrator, noProtocol,',
+      '  noDelegation (true forbids the ai-subagent skill).',
+      'Built-in roles: explore, implement, create-test, verify-ui, hard, normal, light (aic roles shows current values).',
       'Use create-test (gpt-6-luna, max) to write new tests. Run existing tests directly.',
-      'Example: { "explore": { "agent": "codex", "sandbox": "read-only", "schema": "investigate" } }'
+      'Example: { "explore": { "agent": "codex", "model": "gpt-6-luna", "effort": "xhigh", "sandbox": "read-only" } }'
     ]
   },
   'accounts-routing': {
@@ -388,23 +430,24 @@ export const topics = {
     summary: 'Sandbox modes and what agents may do.',
     keywords: ['sandbox', 'permission', 'write', 'danger', 'read-only', 'safety', 'edit files', '권한', '샌드박스', '수정'],
     body: [
-      'read-only         agent may read files and run safe commands; no edits (default).',
+      'read-only         agent may read files and run safe commands; no edits.',
       'workspace-write   agent may edit files inside the working directory (--write).',
       'danger            no sandbox; full system access (--danger). Use only when needed.',
       'Choose one of --sandbox, --write, --danger per run. Adapters may support only some modes (aic agents).'
     ]
   },
-  schemas: {
-    summary: 'Structured JSON output with --schema.',
-    keywords: ['schema', 'structured', 'json', 'output', 'format', 'validate', '스키마', '구조화'],
+  reports: {
+    summary: 'Final report format (YAML frontmatter status + markdown) and --doc saving.',
+    keywords: ['report', 'status', 'frontmatter', 'doc', 'markdown', '보고서', '상태', '문서'],
     body: [
-      `Presets: ${SCHEMA_PRESETS.join(', ')} (files in assets/schemas/). Or pass a path to any JSON Schema.`,
-      '  code-change   summary of edits, touched files, verification',
-      '  investigate   findings with file references',
-      '  test-run      tests run, pass/fail, failures',
-      '  review        issues with severity and locations',
-      'The output is validated; if invalid and the adapter supports resume, aic asks the agent once to repair it.',
-      'Read the parsed JSON with aic result <id> (or --json for the full record, --raw for the original text).'
+      'Workers receive assets/protocols/report-guide.md automatically (unless --no-protocol is set).',
+      'Every final report starts with YAML frontmatter:',
+      '  ---',
+      `  status: ${REPORT_STATUSES.join(' | ')}`,
+      '  summary: one-line summary',
+      '  ---',
+      'If status is missing/invalid and the adapter supports resume, aic asks once to repair it.',
+      'Workers do not write --doc files directly; aic saves the final report to resultDoc automatically.'
     ]
   },
   adapters: {
@@ -412,12 +455,12 @@ export const topics = {
     keywords: ['adapter', 'plugin', 'custom', 'acp', 'cli', 'declarative', 'integration', 'new agent', '어댑터', '플러그인'],
     body: [
       `Built-in: ${BUILTIN_AGENTS}. Check installation with aic agents.`,
-      'Custom adapters go in ~/.ai-companion/adapters/ (or $AI_COMPANION_HOME/adapters/):',
+      'Custom adapters go in ~/.agents/.ai-companion/adapters/ (or $AI_COMPANION_HOME/adapters/):',
       '  <id>.json  type "cli": command, args (use {{prompt}}, {{sessionId}} in resumeArgs), outputFormat',
       '             text|json|ndjson, outputField, sessionIdField, promptViaStdin, sandboxModes',
       '  <id>.json  type "acp": command, args, resume - any Agent Client Protocol stdio agent',
       '  <id>.mjs   JavaScript plugin exporting an adapter object or factory (runs in-process; trust it)',
-      'Test a new adapter: aic run -a <id> --no-protocol "ping". Full examples are in README.md.'
+      'Test a new adapter: aic run -a <id> -m <model> -e none --sandbox read-only --no-protocol "ping". Full examples are in README.md.'
     ]
   },
   'mcp-tools': {
@@ -468,7 +511,7 @@ export const topics = {
     summary: 'Environment variables.',
     keywords: ['environment', 'variable', 'env', 'AI_COMPANION_HOME', 'NO_COLOR', '환경 변수'],
     body: [
-      'AI_COMPANION_HOME   data directory (default ~/.ai-companion).',
+      'AI_COMPANION_HOME   data directory (default ~/.agents/.ai-companion).',
       'NO_COLOR            disable colored output.'
     ]
   }

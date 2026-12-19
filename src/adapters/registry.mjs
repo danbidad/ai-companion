@@ -1,14 +1,24 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SANDBOX_MODES } from '../contracts.mjs';
+import { resolveHomeDir } from '../core/config.mjs';
 import { stripBom } from '../utils/fs.mjs';
 import { createCommandCodeAdapter, createCopilotAdapter, createOpenCodeAdapter } from './acp/index.mjs';
 import { createAgyAdapter } from './agy/index.mjs';
 import { createClaudeAdapter } from './claude/index.mjs';
 import { createCodexAdapter } from './codex/index.mjs';
 import { createDeclarativeAdapter } from './declarative/index.mjs';
+
+const nativeFactories = new Map([
+  ['codex', createCodexAdapter], ['claude', createClaudeAdapter], ['agy', createAgyAdapter]
+]);
+
+export function createNativeAdapter(id, command = id) {
+  const factory = nativeFactories.get(id);
+  if (!factory) throw new TypeError(`No built-in connection for ${id}`);
+  return { ...factory({ command }), connection: { type: 'native', command } };
+}
 
 function validateAdapter(adapter) {
   const caps = adapter?.capabilities;
@@ -17,7 +27,6 @@ function validateAdapter(adapter) {
     || typeof adapter.checkAvailability !== 'function' || typeof adapter.execute !== 'function'
     || ['classifyFailure', 'resolveAccountEnv'].some(key => adapter[key] !== undefined && typeof adapter[key] !== 'function')
     || ['streaming', 'resume', 'multiAccount', 'quotaAware'].some(key => typeof caps?.[key] !== 'boolean')
-    || !['native', 'prompt-enforced'].includes(caps?.structuredOutput)
     || !Array.isArray(caps?.sandboxModes) || !caps.sandboxModes.every(mode => SANDBOX_MODES.includes(mode))
     || (adapter.quotaProvider !== undefined && (
       (adapter.quotaProvider?.readServerUsageAsync !== undefined
@@ -30,12 +39,14 @@ function validateAdapter(adapter) {
 }
 
 export function createAdapterRegistry({
-  homeDir = process.env.AI_COMPANION_HOME || path.join(os.homedir(), '.ai-companion'),
+  homeDir = resolveHomeDir(),
   config = {}, warn = message => console.warn(message)
 } = {}) {
   const builtins = [
-    createCodexAdapter(), createClaudeAdapter(), createAgyAdapter(),
-    createCommandCodeAdapter(), createCopilotAdapter(), createOpenCodeAdapter()
+    ...Array.from(nativeFactories.keys(), id => createNativeAdapter(id, config.agents?.[id]?.executable ?? id)),
+    createCommandCodeAdapter(), createCopilotAdapter(), createOpenCodeAdapter(),
+    createDeclarativeAdapter({ id: 'cline', displayName: 'Cline', type: 'acp', command: 'cline', args: ['--acp'] }),
+    createDeclarativeAdapter({ id: 'kilo', displayName: 'Kilo Code', type: 'acp', command: 'kilo', args: ['acp'] })
   ];
   const adapters = new Map(builtins.map(adapter => [adapter.id, adapter]));
   const adapterDir = path.join(homeDir, 'adapters');
@@ -47,6 +58,14 @@ export function createAdapterRegistry({
   function register(raw, target = adapters) {
     const adapter = validateAdapter(raw);
     target.set(adapter.id, adapter);
+  }
+
+  function applyOverrides() {
+    for (const adapter of inline.values()) register(adapter);
+    for (const id of nativeFactories.keys()) {
+      const agent = config.agents?.[id];
+      if (agent?.useBuiltinConnection) register(createNativeAdapter(id, agent.executable ?? id));
+    }
   }
 
   function files() {
@@ -80,7 +99,7 @@ export function createAdapterRegistry({
     }
   }
   loadJson(files());
-  for (const adapter of inline.values()) register(adapter);
+  applyOverrides();
 
   function loadExternal() {
     loading ??= (async () => {
@@ -100,7 +119,7 @@ export function createAdapterRegistry({
       for (const name of names) {
         if (plugins.has(name)) register(plugins.get(name));
       }
-      for (const adapter of inline.values()) register(adapter);
+      applyOverrides();
     })().finally(() => { loading = undefined; });
     return loading;
   }
@@ -110,12 +129,13 @@ export function createAdapterRegistry({
     has: id => adapters.has(id),
     list: () => [...adapters.values()],
     listIds: () => [...adapters.keys()],
+    nativeConnection: id => nativeFactories.has(id) ? { type: 'native', command: config.agents?.[id]?.executable ?? id } : undefined,
     loadExternal,
-    async checkAllAvailability() {
+    async checkAllAvailability({ connection = false } = {}) {
       await loadExternal();
       return Object.fromEntries(await Promise.all([...adapters].map(async ([id, adapter]) => {
         try {
-          return [id, await adapter.checkAvailability()];
+          return [id, await (connection && adapter.checkConnection ? adapter.checkConnection() : adapter.checkAvailability())];
         } catch (error) {
           return [id, { available: false, reason: error.message ?? String(error) }];
         }

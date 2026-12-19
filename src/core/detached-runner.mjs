@@ -3,9 +3,12 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { BIN_PATH, TASK_STATUS } from '../contracts.mjs';
 import { acquirePidLock } from '../utils/lock.mjs';
-import { getProcessCreationTime, isProcessAlive, quoteWinArg, terminateProcessTree } from '../utils/process.mjs';
+import { getProcessCreationTime, isProcessAlive, isSameProcessAlive, quoteWinArg, terminateProcessTree } from '../utils/process.mjs';
 import { resolveHomeDir } from './config.mjs';
+import { HOST_SESSION_ENV_KEYS } from './sessions.mjs';
 import { readTask, taskDir, updateTaskMeta } from './store.mjs';
+
+const STRIPPED_HOST_SESSION_KEYS = new Set(HOST_SESSION_ENV_KEYS.map(key => key.toUpperCase()));
 
 function filterEnvironment(env) {
   const allow = new Set(String(env.AI_COMPANION_PASSTHROUGH_ENV ?? '')
@@ -15,6 +18,7 @@ function filterEnvironment(env) {
   const entries = Object.entries(env).filter(([key, value]) => {
     if (!key || /[=\0]/.test(key) || typeof value !== 'string' || value.includes('\0')) return false;
     const name = key.toUpperCase();
+    if (STRIPPED_HOST_SESSION_KEYS.has(name)) return false;
     return prefix.test(name) || allow.has(name) || (name !== 'DATABASE_URL' && !sensitive.test(name));
   });
   if (process.platform !== 'win32') return Object.fromEntries(entries);
@@ -99,4 +103,22 @@ export async function launchDetachedWorker({
   } finally {
     release();
   }
+}
+
+export async function launchDetachedKeepAlive({
+  taskId, homeDir, binPath = BIN_PATH, env = process.env
+}) {
+  homeDir = path.resolve(homeDir ?? resolveHomeDir(env));
+  const task = readTask(taskId, { homeDir });
+  if (!task || !task.keepAlive?.enabled) return { launched: false, reason: 'disabled' };
+  if (task.keepAlive.daemonPid && isSameProcessAlive(task.keepAlive.daemonPid, task.keepAlive.daemonPidCreatedAt)) {
+    return { launched: false, reason: 'already_running', pid: task.keepAlive.daemonPid };
+  }
+  const args = [path.resolve(binPath), '__keepalive', taskId];
+  const daemonEnv = filterEnvironment({ ...env, AI_COMPANION_HOME: homeDir });
+  const cwd = path.resolve(task.cwd ?? process.cwd());
+  const launch = process.platform === 'win32'
+    ? launchWindows(args, cwd, daemonEnv)
+    : await launchPosix(args, cwd, daemonEnv);
+  return { launched: true, taskId, pid: launch.pid, pidCreatedAt: launch.pidCreatedAt };
 }

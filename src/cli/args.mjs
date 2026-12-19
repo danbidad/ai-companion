@@ -1,13 +1,15 @@
 import { TASK_STATUS } from '../contracts.mjs';
 
-const executionOptions = 'agent role model effort detach cwd sandbox write danger schema account pool exclude exclude-orchestrator no-protocol json';
+const executionOptions = 'agent role model effort detach cwd sandbox write danger account pool exclude exclude-orchestrator no-protocol session doc doc-only keep-alive keep-alive-interval-ms keep-alive-idle-ms json';
 
 export const commands = {
   run: ['[prompt...]', `${executionOptions} prompt-file owner dry-run`, 'Start an agent task (blocking, or background with -d).', 0, Infinity],
-  resume: ['<taskId>', executionOptions, 'Continue an existing task.', 1, 1],
-  ps: ['', 'running all status agent cwd owner limit json', 'List tasks with status filters.', 0, 0],
+  resume: ['<taskId> [prompt...]', `${executionOptions} prompt-file`, 'Continue an existing task, optionally with a follow-up prompt.', 1, Infinity],
+  session: ['<list|path> [id]', 'cwd limit json', 'Inspect per-session document workspaces auto-created by --doc.', 1, 2],
+  keepalive: ['<status|stop> <taskId>', 'reason json', 'Inspect or stop automatic cache keep-alive for a task.', 2, 2],
+  ps: ['', 'running all status agent role account cwd owner days query limit json', 'List tasks with date and search filters.', 0, 0],
   show: ['<taskId>', 'json', 'Show task metadata, recent events, and result.', 1, 1],
-  logs: ['<taskId>', 'follow raw', 'Read or follow task logs.', 1, 1],
+  logs: ['<taskId>', 'follow raw tool-call', 'Read or follow task logs.', 1, 1],
   watch: ['<taskId...>', 'any all wake-on-alert silence-timeout-ms timeout-ms poll-interval-ms watcher-key json', 'Wait for task completion or an alert.', 1, Infinity],
   result: ['<taskId>', 'raw json', 'Read the current run result.', 1, 1],
   cancel: ['<taskId>', 'reason json', 'Cancel (stop) an active task.', 1, 1],
@@ -20,9 +22,10 @@ export const commands = {
   shell: ['<agent> <account>', '', 'Open an interactive shell for a registered CLI account.', 2, 2],
   quota: ['[agent]', 'json', 'Show remaining account quota and activity.', 0, 1],
   gc: ['', 'json', 'Mark tasks with missing workers as lost.', 0, 0],
-  init: ['', 'no-import-codex force json', 'Create default config, roles, and accounts files.', 0, 0],
+  init: ['', 'force json', 'Create default config, roles, and accounts files.', 0, 0],
   help: ['[command|topic|keywords...]', 'json', 'Show help, topics, or search help by keyword.', 0, Infinity],
-  __worker: ['<taskId>', 'run', 'Run a prepared task.', 1, 1]
+  __worker: ['<taskId>', 'run', 'Run a prepared task.', 1, 1],
+  __keepalive: ['<taskId>', '', 'Run the background cache keep-alive loop for a task.', 1, 1]
 };
 
 export const commandAliases = new Map([['task', 'run'], ['ls', 'ps'], ['status', 'ps']]);
@@ -84,18 +87,22 @@ function unknownOptionMessage(flag, command, allowed) {
 export const optionSpecs = {
   agent: ['a', 'id'], role: ['r', 'name'], model: ['m', 'name'], effort: ['e', 'level'],
   'prompt-file': ['f', 'path'], detach: ['d'], cwd: ['C', 'dir'], port: ['p', 'number'],
-  help: ['h'], version: ['v'], sandbox: ['', 'mode'], write: [], danger: [], schema: ['', 'preset|path'],
+  help: ['h'], version: ['v'], sandbox: ['', 'mode'], write: [], danger: [],
   account: ['', 'alias'], pool: ['', 'a,b'], exclude: ['', 'a,b'], 'exclude-orchestrator': [], 'no-protocol': [],
+  session: ['', 'id'], doc: ['', 'name'], 'doc-only': [],
+  'keep-alive': [], 'keep-alive-interval-ms': ['', 'ms'], 'keep-alive-idle-ms': ['', 'ms'],
   owner: ['', 'id'], 'dry-run': [], json: [], running: [], all: [], status: ['', 'st'], limit: ['', 'n'],
-  follow: ['F'], raw: [], any: [], 'wake-on-alert': [], 'silence-timeout-ms': ['', 'ms'],
+  days: ['', 'n'], query: ['q', 'text'],
+  follow: ['F'], raw: [], 'tool-call': ['', 'id'], any: [], 'wake-on-alert': [], 'silence-timeout-ms': ['', 'ms'],
   'timeout-ms': ['', 'ms'], 'poll-interval-ms': ['', 'ms'], 'watcher-key': ['', 'key'],
-  reason: ['', 'text'], host: ['', 'addr'], 'no-open': [], 'no-import-codex': [], force: [], run: ['', 'n']
+  reason: ['', 'text'], host: ['', 'addr'], 'no-open': [], force: [], run: ['', 'n']
 };
 
 const shorts = new Map(Object.entries(optionSpecs).filter(([, [short]]) => short).map(([name, [short]]) => [short, name]));
 const numbers = new Map([
-  ['port', [0, 65535]], ['limit', [0]], ['silence-timeout-ms', [0]], ['timeout-ms', [0]],
-  ['poll-interval-ms', [1, 2147483647]], ['run', [1]]
+  ['port', [0, 65535]], ['limit', [0]], ['days', [1]], ['silence-timeout-ms', [0]], ['timeout-ms', [0]],
+  ['poll-interval-ms', [1, 2147483647]], ['run', [1]],
+  ['keep-alive-interval-ms', [1000, 2147483647]], ['keep-alive-idle-ms', [1000, 2147483647]]
 ]);
 const optionKey = name => name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 

@@ -8,13 +8,14 @@ disable-model-invocation: true
 # ai-orchestrator (Claude Code 오케스트레이터 모드 — `aic` 기반)
 
 > **사용자 전용 스킬이다.** 사용자가 `/ai-orchestrator`를 명시적으로 호출한 세션에서만 이 작업 방식을 적용한다. 모델이 스스로 발동하지 않는다.
+> 같은 세션에서 `full-orchestrator` 스킬이 활성화되면 역할 분담·설계·작업 분해·검수 규칙은 `full-orchestrator`가 우선한다.
 
 ## 역할 분담
 
 기본 대화에서는 Claude(메인 에이전트)가 직접 조사·설계·구현·검수를 수행한다. 사용자가 `/ai-orchestrator`를 호출한 이 세션에서는 Claude가 오케스트레이터로서 설계, 분해, 검수(및 간단한 직접 조사·수정)를 담당하고, 구현, 코드 탐색, 테스트 작성, 기계적 변경, UI 검증은 `aic`(`ai-companion`)에 등록된 에이전트에 위임한다.
 
 - **Claude가 직접 하는 일**: 요구사항 정리, 설계, 작업 분해, 워커 결과 검수, 사용자와의 소통, 1~2곳 오타·단순 위치 찾기(Grep·Glob).
-- **설계는 Claude가 한다**: 공유 인터페이스(타입·스키마·API 계약)뿐 아니라 모듈 나누기, 책임 배치, 데이터 흐름, 상태 관리 같은 내부 구조도 Claude가 정해서 위임 프롬프트에 담는다. 구현 중 설계 변경이 필요하면 워커가 임의로 정하지 않고 Claude에게 돌려보내게 한다.
+- **설계는 Claude가 한다**: 공유 인터페이스(타입·API 계약)뿐 아니라 모듈 나누기, 책임 배치, 데이터 흐름, 상태 관리 같은 내부 구조도 Claude가 정해서 위임 프롬프트에 담는다. 구현 중 설계 변경이 필요하면 워커가 임의로 정하지 않고 Claude에게 돌려보내게 한다.
 - **UI 디자인은 Sonnet 서브에이전트가 한다**: 화면 시각 디자인(시안, 배색, 레이아웃)은 메인 세션 모델과 무관하게 Agent 도구로 Sonnet 서브에이전트(`model: sonnet`, `effort: high`)를 띄워 맡기고, `frontend-design` 스킬을 쓰게 한다. 요구사항·사용자 불만·확정된 방향·화면별 담을 내용을 프롬프트에 담고, 시안은 정적 HTML로 받아 사용자가 확정한 뒤에 구현으로 넘어간다.
 - **워커에 위임하는 일**: 코드 구현·수정, 버그 원인 조사, 교차 검토, 코드베이스 흐름 이해, 단독 테스트 작성·실행, 기계적 다파일 변경, 저난이도 대량 처리, 브라우저 UI 검증.
 
@@ -25,21 +26,16 @@ disable-model-invocation: true
 - 사용 가능한 에이전트는 `aic agents`, 역할은 `aic roles`로 확인한다.
 - 기본은 역할(`-r`)에 설정된 에이전트, 모델, 폴백 규칙을 따른다. 사용자가 따로 지정한 경우에만 `-a <에이전트>`, `-m <모델>`, `-e <강도>`로 덮어쓴다.
 
-## 작업 유형별 위임 기준
+## 역할 선택과 위임 기준
 
-| 작업 유형 | 역할(`-r`) | 샌드박스 | `--schema` | 핵심 위임 규칙 |
-|---|---|---|---|---|
-| 구현·수정·핵심 로직 | `implement` / `hard` | `--danger` | `code-change` | 한 번에 한 가지 작업. 수정 허용 경로 명시. `xhigh`는 `high` 실패 또는 사용자 요청 시에만 `-e xhigh` |
-| 버그 원인 조사 | `hard` | `--sandbox read-only` | `investigate` | Claude의 원인 가설 금지. 증상·재현 조건·관련 경로만 전달 |
-| 교차 검토(메인 코드·계획) | `review` / `hard` | `--sandbox read-only` | `review` | 검토 대상(파일·diff 범위·계획 경로)과 검토 관점 명시 |
-| 코드 흐름 이해(탐색) | `explore` | `--sandbox read-only` | `investigate` | 단순 위치 찾기는 메인이 직접. 목적·질문·완료 조건만 주고 가설 금지 |
-| 새 테스트 작성 | `create-test` | `--danger` | `test-run` | 제품 코드 변경 안정 후 위임. 작성한 테스트를 검증하고, 기존 테스트 실행만 필요하면 조정자가 직접 실행 |
-| 기계적 다파일 변경·대량 처리 | `light` / `normal` | `--danger` (읽기 전용은 `--sandbox read-only`) | `code-change` (또는 생략) | 변환 규칙·허용 범위 확정 후 위임. 1~2곳 수정은 메인이 직접 |
-| 브라우저 화면 관찰·UI 검증 | `verify-ui` / `light` | `--danger` | 생략 | **[./references/verify-ui.md](./references/verify-ui.md)를 먼저 읽고** 그 절차·프롬프트 형식을 따른다 |
+- 위임할 때는 하드코딩된 역할 이름에 의존하지 않고 `aic roles`로 현재 등록된 역할 목록과 설명·기본 설정(에이전트·모델·강도·샌드박스)을 확인해 작업에 맞는 역할을 고른다.
+- `agent`, `model`, `effort`, `sandbox` 4개는 필수이며 빠지면 에러가 난다. (`-r <역할>`, `-r <역할>` + 부분 변경, 또는 `-a -m -e --sandbox` 직접 지정)
+- 한 번에 한 가지 작업을 맡기고, 수정 허용 경로 또는 읽기 전용 여부를 분명히 적는다. 결과가 기준에 못 미치면 `aic roles`에서 더 적합한 상위 역할을 골라 새 작업을 맡긴다.
+- 브라우저 화면 관찰·UI 검증 작업이면 **[./references/verify-ui.md](./references/verify-ui.md)를 먼저 읽고** 그 절차·프롬프트 형식을 따른다.
 
 ## 프롬프트 작성
 
-프롬프트는 OS 임시 폴더의 파일에 작성해 `-f "<프롬프트 파일>"`로 넘긴다. 새 워커는 현재 대화를 모르므로 필요한 맥락을 Markdown 섹션으로 담고, 공통 실행 규율(선보고·`[진행 n/N]`·같은 실패 2회 반복 시 중단·띄운 프로세스 종료)과 `--schema` 출력 형식은 `aic`가 자동 주입하므로 매번 복붙하지 않는다.
+프롬프트는 OS 임시 폴더의 파일에 작성해 `-f "<프롬프트 파일>"`로 넘긴다. 새 워커는 현재 대화를 모르므로 필요한 맥락을 Markdown 섹션으로 담고, 공통 실행 규율(선보고·`[진행 n/N]`·같은 실패 2회 반복 시 중단·띄운 프로세스 종료), 역할 지시 사항(`instructions`), 최종 보고서 가이드라인은 `aic`가 자동 주입하므로 매번 복붙하지 않는다.
 
 ```text
 너는 <역할/작업자>다. 맡은 작업을 직접 수행한다. 서브에이전트를 만들거나 재위임하지 마라.
@@ -62,8 +58,8 @@ disable-model-invocation: true
 [시작하라]
 ```
 
-- **탐색(`explore`)**: 목적, 질문, 시작점, 범위, 완료 조건을 적는다. 코드·로그 전문은 붙이지 말고, 범위 밖 중요 발견은 `side_findings`에, 불확실한 내용은 `uncertainties`에 적게 한다.
-- **테스트 작성(`create-test`)**: 테스트 케이스, assertion, 파일명은 Claude가 미리 정하지 않고 요구사항과 변경 요약만 준다. 쓰기는 테스트 소스에만 제한하고, 새 케이스마다 당시 계약·이유·근거를 코드 주석으로 남기게 한다. 기존 snapshot 갱신, assertion 약화, `skip`/`only`는 금지한다. `needs_decision`/`product_bug`일 때만 중단한다.
+- **탐색·원인 조사**: Claude의 원인 가설을 사실처럼 주지 않고 목적·증상·재현 조건·시작점·범위·완료 조건만 적는다.
+- **테스트 작성**: 제품 코드 변경이 안정된 뒤 위임한다. 테스트 케이스·assertion·파일명은 Claude가 미리 정하지 않고 요구사항과 변경 요약만 준다.
 - 같은 작업을 이어가려면 `aic resume <taskId>`를 실행한다.
 
 ## `aic` 실행·계정·감시 규칙
@@ -72,15 +68,14 @@ disable-model-invocation: true
 
 ### 명령어 (또는 `ai_companion` MCP)
 ```text
-새 작업(분리 기동): aic run -d -r <역할> [-a <에이전트>] [--pool <a,b>] [--exclude <a,b>] --danger|--sandbox read-only [--schema <프리셋|파일>] --cwd "<프로젝트 루트>" -f "<프롬프트 파일>" --json
+새 작업(분리 기동): aic run -d -r <역할> [-a <에이전트>] [--pool <a,b>] [--exclude <a,b>] --danger|--sandbox read-only --cwd "<프로젝트 루트>" -f "<프롬프트 파일>" --json
 이어가기(분리 기동): aic resume <taskId> -d --json
 감시(단일/다중):    aic watch <taskId...> --wake-on-alert --json
 조회·취소·정리:     aic ps | show <taskId> | logs <taskId> | result <taskId> | cancel <taskId> | gc
 계정·사용량 확인:   aic accounts [에이전트]  /  aic quota [에이전트]
 ```
 
-- `aic resume <taskId>`는 이전 실행의 에이전트, 계정, 모델, 추론 강도, 샌드박스, 스키마, 작업 공간, 세션 ID를 자동으로 복원한다. 다른 계정에서는 같은 세션을 이어갈 수 없다.
-- `--schema` 지정 시 최종 응답이 검증되고, 불일치 시 `aic`가 최대 1회 자동 교정한다.
+- `aic resume <taskId>`는 이전 실행의 에이전트, 계정, 모델, 추론 강도, 샌드박스, 작업 공간, 세션 ID를 자동으로 복원한다. 다른 계정에서는 같은 세션을 이어갈 수 없다.
 - `ai_companion` MCP 서버(`aic mcp`)가 연결돼 있다면 `run_task`(옵션 `pool`, `exclude` 지원) + `wait_events(taskIds: [...], wakeOnAlert: true)`를 직접 사용해도 된다.
 
 ### 계정 선택·제외·폴백
@@ -111,10 +106,11 @@ disable-model-invocation: true
 
 ## 검수
 
-워커가 작성한 코드는 같은 에이전트에 리뷰시키지 않는다(자기 코드 자기 검토 방지). 검수는 Claude가 직접 하거나 다른 에이전트 역할(`-r review`)을 활용한다.
+- 완료 결과는 `result.reportStatus`(`completed`/`continue`/`needs_input`/`blocked`), `result.reportSummary`, `rawOutput`으로 확인한다. `--doc` 사용 시 `result.resultDoc`은 `rawOutput`과 동일한 내용이므로 다시 열어보지 않고, 다음 작업자에게 재전달할 때만 경로를 넘긴다.
+워커가 작성한 코드는 같은 에이전트에 리뷰시키지 않는다(자기 코드 자기 검토 방지). 검수는 Claude가 직접 하거나 다른 에이전트에 읽기 전용 독립 검토(`--sandbox read-only`, 검토 대상과 관점 명시)를 맡긴다.
 
 - **작은 변경**: 테스트 통과 확인으로 끝낸다.
 - **큰 변경·핵심 로직·리팩터링**: `git diff`로 해당 부분과 검증 근거를 확인한다.
-- **탐색·원인 조사**: 보고된 핵심 `파일:행` 한두 개와 결론에 영향을 주는 추측(`uncertainties`) 항목만 직접 열어 확인한다.
+- **탐색·원인 조사**: 보고된 핵심 `파일:행` 한두 개와 결론에 영향을 주는 불확실한 항목만 직접 열어 확인한다.
 - **단독 테스트 작성**: `git status --porcelain`으로 바뀐 파일이 모두 테스트 소스인지 확인하고, diff에서 테스트 계약 주석(조건·보장·이유·근거)이 누락되지 않았는지 검토한다. 새 변경이나 미해결 문제가 없으면 같은 테스트를 다시 돌리지 않는다.
 - **UI 검증**: [./references/verify-ui.md](./references/verify-ui.md)의 검수 절차를 따른다.

@@ -1,0 +1,6 @@
+interface:
+  display_name: "Discuss"
+  short_description: ".discuss/ 논의 파일로 여러 항목을 한꺼번에 파일 중심 대화"
+
+policy:
+  allow_implicit_invocation: false

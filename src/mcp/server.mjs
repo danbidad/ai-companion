@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { APP_NAME, APP_VERSION, SANDBOX_MODES, SCHEMA_PRESETS, TASK_STATUS, VALID_EFFORTS } from '../contracts.mjs';
+import { APP_NAME, APP_VERSION, SANDBOX_MODES, TASK_STATUS, VALID_EFFORTS } from '../contracts.mjs';
+import { detectHostSessionId, generateSessionId } from '../core/sessions.mjs';
 import { createServices, isTaskId, readOptional, recentEvents, resultForRun, taskIdOf } from '../monitor/data.mjs';
 
 const string = { type: 'string' };
@@ -10,16 +11,19 @@ const tool = (name, description, properties = {}, required = []) => ({
   name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false }
 });
 const resumeOptions = {
-  model: describe(string, 'Model name overriding the role and agent default.'),
-  effort: describe(string, `Reasoning effort: ${VALID_EFFORTS.join(', ')}.`),
-  sandbox: describe(string, `Sandbox mode: ${SANDBOX_MODES.join(', ')} (default: role value, else read-only).`),
-  schema: describe(string, `Structured JSON output preset (${SCHEMA_PRESETS.join(', ')}) or path to a JSON Schema file.`)
+  model: describe(string, 'Model name (required unless provided by role; no default).'),
+  effort: describe(string, `Reasoning effort: ${VALID_EFFORTS.join(', ')} (required unless provided by role; no default).`),
+  sandbox: describe(string, `Sandbox mode: ${SANDBOX_MODES.join(', ')} (required unless provided by role; no default).`),
+  session: describe(string, 'Session workspace ID under ~/.agents/.ai-companion/sessions/<id>/ for document handoff.'),
+  doc: describe(string, 'Relative markdown filename inside the session workspace for this run result.'),
+  docOnly: describe(boolean, 'With doc, omit rawOutput (null) from the result and return only reportStatus, reportSummary, and resultDoc.'),
+  keepAlive: describe(boolean, 'Enable or disable automatic session-aware prompt cache keep-alive for this task.')
 };
 const tools = [
-  tool('run_task', 'Start a detached agent task and return its taskId immediately. Follow up with wait_events and get_result.', {
+  tool('run_task', 'Start a new detached agent task and return its taskId immediately (use resume_task to continue an existing task). agent, model, effort, and sandbox are all required—provide them via role or explicit arguments, otherwise the call fails. Follow up with wait_events and get_result.', {
     prompt: describe(string, 'Task prompt sent to the worker agent.'),
-    role: describe(string, 'Role preset name from list_roles (supplies agent, model, effort, sandbox, schema, and instructions).'),
-    agent: describe(string, 'Agent adapter id from list_agents (e.g. codex, claude, agy, opencode, copilot, command-code).'),
+    role: describe(string, 'Role preset name from list_roles.'),
+    agent: describe(string, 'Agent adapter id from list_agents (required unless provided by role; no default).'),
     ...resumeOptions,
     cwd: describe(string, 'Working directory for the worker agent (defaults to server/role cwd).'),
     account: describe(string, 'Exact account alias to use. Cannot be combined with pool, exclude, or excludeOrchestrator.'),
@@ -28,8 +32,9 @@ const tools = [
     excludeOrchestrator: describe(boolean, 'Skip the orchestrator\'s own logged-in account when routing.'),
     noProtocol: describe(boolean, 'Disable injection of the worker [진행 n/N] progress-reporting protocol.')
   }, ['prompt']),
-  tool('resume_task', 'Continue an existing task in a detached worker, reusing its native session when supported.', {
+  tool('resume_task', 'Continue an existing task in a detached worker, reusing its native session when supported. Optionally send a follow-up prompt or report.', {
     taskId: describe(string, 'Existing task ID to continue.'),
+    prompt: describe(string, 'Optional follow-up prompt or report to send when resuming the task.'),
     ...resumeOptions
   }, ['taskId']),
   tool('wait_events', 'Block until watched tasks finish, report an initial/warning/silence alert, or time out. Cursors are saved per MCP session so re-calling continues cleanly.', {
@@ -42,6 +47,10 @@ const tools = [
   tool('list_tasks', 'List tasks matching optional filters, newest first.', {
     status: describe({ ...string, enum: Object.values(TASK_STATUS) }, 'Filter by task status.'),
     agent: describe(string, 'Filter by agent adapter id.'),
+    role: describe(string, 'Filter by exact task role name.'),
+    account: describe(string, 'Filter by exact task account alias.'),
+    days: describe({ ...integer, minimum: 1 }, 'Include this many local calendar days, including today, plus active tasks.'),
+    query: describe(string, 'Search task ID, agent, account, or role by case-insensitive substring.'),
     cwd: describe(string, 'Filter by working directory.'),
     runningOnly: describe(boolean, 'When true, include only starting/running tasks.'),
     limit: describe(integer, 'Maximum number of tasks to return.')
@@ -50,14 +59,14 @@ const tools = [
     taskId: describe(string, 'Task ID to inspect.'),
     eventLimit: describe(integer, 'Maximum number of recent events to return (default 50).')
   }, ['taskId']),
-  tool('get_result', 'Read the latest run result (rawOutput, structuredOutput, exitCode, errorMessage) for a task.', {
+  tool('get_result', 'Read the latest run result (reportStatus, reportSummary, rawOutput, resultDoc, exitCode, errorMessage) for a task. When doc was passed to run_task/resume_task, aic saves the full final report to resultDoc automatically; workers do not write that file directly.', {
     taskId: describe(string, 'Task ID whose result to read.')
   }, ['taskId']),
   tool('cancel_task', 'Request cancellation of an active task and stop its worker process.', {
     taskId: describe(string, 'Task ID to cancel.'),
     reason: describe(string, 'Optional cancellation reason recorded on the task.')
   }, ['taskId']),
-  tool('list_roles', 'List configured role presets (agent, model, effort, sandbox, schema, description).'),
+  tool('list_roles', 'List configured role presets (agent, model, effort, sandbox, description).'),
   tool('list_agents', 'List registered agent adapters, capabilities, and installation availability.'),
   tool('get_quota', 'Read remaining 5-hour/weekly quota and running task counts per account.', {
     agent: describe(string, 'Optional agent id to filter quota summaries.')
@@ -102,6 +111,7 @@ export function createMcpServer(deps = {}) {
   const services = createServices(deps);
   const session = new AbortController();
   const watcherKey = deps.watcherKey ?? `mcp-${randomUUID()}`;
+  const defaultSessionId = deps.sessionId ?? detectHostSessionId(process.env) ?? generateSessionId('mcp');
   let started;
   const runtimeMethod = async name => deps[name] ?? (await services.runtime())[name];
   const launch = async options => {
@@ -123,24 +133,47 @@ export function createMcpServer(deps = {}) {
   const handlers = {
     async run_task({ prompt, ...overrides }) {
       const homeDir = await services.home();
+      services.invalidateConfig();
       const config = await services.config();
-      const plan = deps.resolveExecutionPlan
-        ? await deps.resolveExecutionPlan({ config, ...overrides })
-        : await (deps.resolveExecutionPlanAsync ?? (await import('../core/execution-plan.mjs')).resolveExecutionPlanAsync)({
-            config, registry: await services.registry(), homeDir, ...overrides
-          });
       const prepare = await runtimeMethod('prepareNewTask');
-      const prepared = await prepare({ promptText: prompt, plan, homeDir, owner: deps.owner });
+      let plan;
+      const create = resolved => {
+        plan = resolved;
+        return prepare({ promptText: prompt, plan, homeDir, owner: deps.owner });
+      };
+      let prepared;
+      const planArgs = {
+        ...overrides,
+        ...(overrides.doc && !overrides.session ? { fallbackSession: defaultSessionId } : {})
+      };
+      if (deps.resolveExecutionPlan) {
+        prepared = await create(await deps.resolveExecutionPlan({ config, ...planArgs }));
+      } else {
+        const options = { config, registry: await services.registry(), homeDir, ...planArgs };
+        prepared = deps.resolveExecutionPlanAsync
+          ? await create(await deps.resolveExecutionPlanAsync(options))
+          : await (await import('../core/execution-plan.mjs')).resolveExecutionPlanAsync({ ...options, prepare: create });
+      }
       const { task, taskId, pid, status } = await launchPrepared(prepared, homeDir);
-      const { agent, role = null, model = null, effort = null, sandbox } = { ...plan, ...task };
-      return { taskId, agent, role, model, effort, sandbox, pid, status };
+      const { agent, role = null, model = null, effort = null, sandbox, session = null, sessionDir = null, resultDoc = null } = { ...plan, ...task };
+      return {
+        taskId, agent, role, model, effort, sandbox, pid, status,
+        ...(session ? { session, sessionDir, resultDoc } : {})
+      };
     },
-    async resume_task({ taskId, ...overrides }) {
+    async resume_task({ taskId, prompt, ...overrides }) {
       const homeDir = await services.home();
       const prepare = await runtimeMethod('prepareResumeTask');
-      const prepared = await prepare(taskId, { overrides, homeDir, config: await services.config() });
+      const prepared = await prepare(taskId, {
+        ...(prompt !== undefined ? { promptText: prompt } : {}),
+        overrides, homeDir, config: await services.config()
+      });
       const launched = await launchPrepared(prepared, homeDir, taskId);
-      return { taskId: launched.taskId, runNumber: launched.runNumber, pid: launched.pid, status: launched.status };
+      const { session = null, sessionDir = null, resultDoc = null } = launched.task ?? {};
+      return {
+        taskId: launched.taskId, runNumber: launched.runNumber, pid: launched.pid, status: launched.status,
+        ...(session ? { session, sessionDir, resultDoc } : {})
+      };
     },
     async wait_events({ taskIds, any = true, wakeOnAlert = true, silenceTimeoutSec = 600, timeoutSec = 0 }, context) {
       const watch = deps.watchTasks ?? (deps.watcher ?? (await import('../core/watcher.mjs'))).watchTasks;

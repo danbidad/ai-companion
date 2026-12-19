@@ -1,0 +1,6 @@
+interface:
+  display_name: "Handoff"
+  short_description: "현재 세션 작업 상태를 루트 HANDOFF.md에 기록해 다음 세션에 인계"
+
+policy:
+  allow_implicit_invocation: false

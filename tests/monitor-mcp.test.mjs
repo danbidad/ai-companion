@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -237,6 +237,18 @@ test('TUI frame renders running, warning, completed, and Korean progress states'
 });
 
 // Contract (user request: TUI timeline and result view): Enter switches the selected task pane between recent event text and its stored result payload.
+test('TUI date scope keeps old active tasks and can show all history', () => {
+  const tasks = [makeTask('task-active'), makeTask('task-old', { status: TASK_STATUS.COMPLETED })];
+  const now = new Date(2026, 11, 17, 12).getTime();
+  const recent = renderTuiFrame({ tasks, now });
+  assert.match(recent, /\[2d\]/);
+  assert.match(recent, /task-active running/);
+  assert.doesNotMatch(recent, /task-old/);
+  const all = renderTuiFrame({ tasks, now, days: null });
+  assert.match(all, /\[all\]/);
+  assert.match(all, /task-old completed/);
+});
+
 test('TUI frame shows event timeline and structured result details', () => {
   const task = makeTask('task-view');
   const events = [
@@ -251,13 +263,13 @@ test('TUI frame shows event timeline and structured result details', () => {
   const result = renderTuiFrame({
     tasks: [task],
     showDetail: true,
-    result: { structuredOutput: { ok: true, summary: '완료 결과' }, rawOutput: 'raw fallback' },
+    result: { reportStatus: 'completed', reportSummary: '완료 결과', rawOutput: '---\nstatus: completed\nsummary: 완료 결과\n---\n상세 본문' },
     width: 140,
     height: 18
   });
   assert.match(result, /Result  task-view/);
-  assert.match(result, /"summary": "완료 결과"/);
-  assert.doesNotMatch(result, /raw fallback/);
+  assert.match(result, /summary: 완료 결과/);
+  assert.match(result, /상세 본문/);
 });
 
 // Contract (user request: web root and health): GET / serves the dashboard with injected shared constants, and /api/health reports the package identity and version.
@@ -268,7 +280,7 @@ test('web dashboard root and health expose the page and APP constants', async ()
     assert.equal(pageResponse.status, 200);
     assert.match(pageResponse.headers.get('content-type'), /text\/html/);
     const html = await pageResponse.text();
-    assert.match(html, /<html/i);
+    assert.match(html, /<html lang="ko"/);
     assert.ok(html.includes(APP_NAME));
     assert.ok(html.includes(JSON.stringify(TASK_STATUS)));
     assert.ok(html.includes(JSON.stringify(EVENT_TYPES)));
@@ -276,11 +288,12 @@ test('web dashboard root and health expose the page and APP constants', async ()
     const script = /<script>([\s\S]*?)<\/script>/.exec(html)?.[1];
     assert.ok(script);
     new Function(script);
-    assert.ok(script.includes("defaultAgent.id = 'settings-default-agent'"));
+    assert.doesNotMatch(script, /settings-default-agent/);
     assert.ok(script.includes("roleAgent.id = 'settings-role-agent'"));
-    assert.ok(script.includes("rolePicker.id = 'settings-agent-role-picker'"));
-    assert.ok(script.includes("addButton.id = 'settings-add-agent-role'"));
+    assert.doesNotMatch(script, /settings-agent-role-picker/);
+    assert.doesNotMatch(script, /settings-add-agent-role/);
     assert.ok(script.includes("table = node('table', undefined, 'roles-table')"));
+    assert.ok(script.includes('재위임 금지'));
     assert.ok(script.includes('agentInfo().get(selectedAgent)?.defaultAccount'));
     assert.ok(script.includes('/api/models/refresh'));
 
@@ -330,6 +343,36 @@ test('web models routes return cached catalog and refresh on POST', async () => 
   });
 });
 
+test('web connection test probes unsaved ACP and CLI settings without saving them', async t => {
+  const homeDir = await makeWebHome(t);
+  const fixture = path.join(homeDir, 'acp.mjs');
+  await writeFile(fixture, `import readline from 'node:readline';
+    for await (const line of readline.createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line);
+      if (method !== 'initialize') process.exit(1);
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result: { protocolVersion: 1 } }));
+    }`);
+  const web = await startWebServer({ homeDir, port: 0 });
+  try {
+    const testConnection = (definition, origin = web.url) => fetch(`${web.url}/api/agents/test-connection`, {
+      method: 'POST', headers: { origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ agent: definition.id, definition })
+    });
+    const cli = { id: 'test-cli', type: 'cli', command: process.execPath };
+    const acp = { id: 'test-acp', type: 'acp', command: process.execPath, args: [fixture], accountHomeEnv: 'FIXTURE_HOME' };
+    assert.equal((await testConnection(acp, 'http://other.example')).status, 403);
+    assert.equal((await testConnection({ ...acp, spawnCommand: 'invalid' })).status, 400);
+    assert.equal((await (await testConnection(cli)).json()).available, true);
+    const connected = await (await testConnection(acp)).json();
+    assert.equal(connected.available, true);
+    assert.equal(connected.capabilities.multiAccount, true);
+    assert.equal((await (await testConnection({ ...acp, args: ['--version'] })).json()).available, false);
+    assert.equal(loadConfig({ homeDir }).customAdapters, undefined);
+  } finally {
+    await web.close();
+  }
+});
+
 // Contract (user request: task list filters): status, agent, and limit query filters must reach the store; invalid filters return 400 and limit zero returns an empty list.
 test('web task list applies filters and rejects invalid query values', async () => {
   const fixture = makeStore({ tasks: [
@@ -338,13 +381,17 @@ test('web task list applies filters and rejects invalid query values', async () 
     makeTask('task-c', { status: TASK_STATUS.COMPLETED })
   ] });
   await withWeb(fixture, async web => {
-    const response = await fetch(`${web.url}/api/tasks?status=running&agent=codex&limit=1`);
+    const response = await fetch(`${web.url}/api/tasks?status=running&agent=codex&limit=1&role=reviewer&account=worker-a&days=2&query=WORKER`);
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { tasks: [fixture.taskMap.get('task-a')] });
     assert.deepEqual(fixture.calls.listTasks.at(-1), {
       homeDir: HOME_DIR,
       status: TASK_STATUS.RUNNING,
       agent: 'codex',
+      role: 'reviewer',
+      account: 'worker-a',
+      days: 2,
+      query: 'WORKER',
       limit: 1
     });
 
@@ -431,7 +478,7 @@ test('web roles, agents, and quota routes use injected services', async () => {
 // Contract (user request: web config API): metadata is readable, valid config
 // saves and reset return fresh metadata, malformed/invalid bodies and cross-site
 // writes are rejected, and the body limit is enforced at 256 KiB.
-test('web config routes get metadata, save, reject invalid requests, and reset without importing Codex accounts', async t => {
+test('web config routes get metadata, save, reject invalid requests, and reset to defaults', async t => {
   const homeDir = await makeWebHome(t);
   const isolatedUserHome = path.join(homeDir, 'isolated-user-home');
   await mkdir(isolatedUserHome, { recursive: true });
@@ -452,9 +499,6 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     const candidate = structuredClone(metadata.config);
     assert.equal(metadata.options.validEfforts.includes('ultra'), false);
     candidate.roles.dashboard_test = { agent: 'codex', model: 'web-model', effort: 'low', sandbox: 'read-only' };
-    candidate.agents.codex.roles = {
-      review: { model: 'gpt-6.2-sol', effort: 'xhigh' }
-    };
     candidate.agents.codex.accounts = {
       paused: { home: path.join(homeDir, 'paused'), enabled: false, priority: 1 },
       legacy: path.join(homeDir, 'legacy'),
@@ -476,8 +520,6 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     const saved = await savedResponse.json();
     assert.equal(saved.ok, true);
     assert.equal(saved.config.roles.dashboard_test.model, 'web-model');
-    assert.equal(saved.config.agents.codex.roles.review.model, 'gpt-6.2-sol');
-    assert.equal(saved.config.agents.codex.roles.review.effort, 'xhigh');
     assert.deepEqual(saved.config.agents.codex.accounts, candidate.agents.codex.accounts);
     const reloaded = await (await fetch(`${web.url}/api/config`)).json();
     assert.deepEqual(reloaded.config.agents.codex.accounts, candidate.agents.codex.accounts);
@@ -492,10 +534,10 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
 
     const invalid = await fetch(`${web.url}/api/config`, {
       method: 'PUT', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ config: { defaultSandbox: 'not-a-sandbox' } })
+      body: JSON.stringify({ config: { roles: { normal: { sandbox: 'not-a-sandbox' } } } })
     });
     assert.equal(invalid.status, 400);
-    assert.match((await invalid.json()).error, /defaultSandbox/);
+    assert.match((await invalid.json()).error, /roles\.normal\.sandbox/);
 
     const crossSite = await fetch(`${web.url}/api/config`, {
       method: 'PUT', headers: { origin: 'http://evil.example', 'content-type': 'application/json' },
@@ -511,7 +553,7 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
 
     const resetResponse = await fetch(`${web.url}/api/config/reset`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ importCodex: false })
+      body: JSON.stringify({})
     });
     assert.equal(resetResponse.status, 200);
     const reset = await resetResponse.json();
@@ -526,7 +568,7 @@ test('web config routes get metadata, save, reject invalid requests, and reset w
     assert.equal(Object.hasOwn(persistedRoles, 'dashboard_test'), false, 'reset removes custom roles from roles.json');
     assert.ok(persistedRoles.explore, 'reset restores default roles in roles.json');
     assert.equal(Object.hasOwn(persisted.agents.codex, 'accounts'), false, 'accounts are not persisted inside config.json');
-    assert.deepEqual(persistedAccounts, { codex: {} }, 'reset with importCodex false persists empty accounts.json');
+    assert.deepEqual(persistedAccounts, { codex: {} }, 'reset persists empty accounts.json');
   } finally {
     await web?.close();
     os.homedir = originalHomedir;
@@ -592,11 +634,12 @@ test('web config save invalidates primed role and agent registry data', async t 
     const agentsWithDefault = await (await fetch(`${web.url}/api/agents`)).json();
     const claudeInfo = agentsWithDefault.agents.find(agent => agent.id === 'claude');
     assert.deepEqual(claudeInfo.defaultAccount, { alias: 'default', home: defaultClaudeHome });
-    for (const [id, home] of [['agy', defaultAgyHome], ['command-code', defaultCommandCodeHome]]) {
-      const agent = agentsWithDefault.agents.find(entry => entry.id === id);
-      assert.equal(agent.capabilities.multiAccount, false);
-      assert.deepEqual(agent.defaultAccount, { alias: 'default', home, readOnly: true });
-    }
+    const agyInfo = agentsWithDefault.agents.find(entry => entry.id === 'agy');
+    assert.equal(agyInfo.capabilities.multiAccount, true);
+    assert.deepEqual(agyInfo.defaultAccount, { alias: 'default', home: defaultAgyHome, authMode: 'unified' });
+    const commandCodeInfo = agentsWithDefault.agents.find(entry => entry.id === 'command-code');
+    assert.equal(commandCodeInfo.capabilities.multiAccount, false);
+    assert.deepEqual(commandCodeInfo.defaultAccount, { alias: 'default', home: defaultCommandCodeHome, readOnly: true });
 
     const registeredHome = path.join(homeDir, 'registered-claude-home');
     await symlink(defaultClaudeHome, registeredHome, process.platform === 'win32' ? 'junction' : 'dir');
@@ -614,7 +657,7 @@ test('web config save invalidates primed role and agent registry data', async t 
     await rm(defaultClaudeHome, { recursive: true, force: true });
 
     const reset = await fetch(`${web.url}/api/config/reset`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ importCodex: false })
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({})
     });
     assert.equal(reset.status, 200);
     assert.equal((await reset.json()).ok, true);
@@ -813,6 +856,19 @@ test('MCP cancel_task and list_roles delegate to injected services', async () =>
 });
 
 // Contract (user request: MCP errors): malformed requests and unknown methods return JSON-RPC errors; invalid tool arguments return a tool error without running the handler.
+test('MCP list_tasks forwards date and search filters and validates days', async () => {
+  const fixture = makeStore();
+  const server = createMcpServer({ homeDir: HOME_DIR, store: fixture.store });
+  const list = async args => toolResult(await server.handleMessage({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_tasks', arguments: args }
+  }));
+  const filters = { agent: 'agy', role: 'reviewer', account: 'worker-a', days: 2, query: 'WORKER' };
+  assert.equal((await list(filters)).isError, false);
+  assert.deepEqual(fixture.calls.listTasks, [{ homeDir: HOME_DIR, ...filters }]);
+  assert.equal((await list({ days: 0 })).isError, true);
+  assert.equal(fixture.calls.listTasks.length, 1);
+});
+
 test('MCP reports protocol errors and invalid tool arguments', async () => {
   const { server, calls } = makeMcpFixture();
   const unknownMethod = await server.handleMessage({ jsonrpc: '2.0', id: 8, method: 'missing/method' });
@@ -891,4 +947,47 @@ test('MCP stdio keeps NDJSON notifications silent and continues after parse erro
     jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' }
   });
   assert.deepEqual(pingReply, { jsonrpc: '2.0', id: 12, result: {} });
+});
+
+test('POST /api/agents/open-shell launches an account shell with resolved environment', async t => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'aic-open-shell-'));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+  const launched = [];
+  const web = await startWebServer({
+    homeDir,
+    port: 0,
+    openAccountShell: async options => { launched.push(options); }
+  });
+  t.after(() => web.close());
+
+  const res = await fetch(`${web.url}/api/agents/open-shell`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: web.url },
+    body: JSON.stringify({ agent: 'agy', alias: 'work', authMode: 'isolated' })
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.agent, 'agy');
+  assert.equal(body.alias, 'work');
+  assert.equal(launched.length, 1);
+  assert.equal(launched[0].agentId, 'agy');
+  assert.equal(launched[0].alias, 'work');
+  assert.equal(body.authMode, 'isolated');
+  assert.deepEqual(launched[0].env, { AGY_UNIFIED_LOGIN: 'false' });
+  assert.deepEqual(launched[0].unset, ['AGY_CLI_FORCE_FILE_TOKEN_STORAGE', 'ANTIGRAVITY_EXECUTABLE_DATA_DIR', 'AGY_ADC_AUTH']);
+
+  const invalidMode = await fetch(`${web.url}/api/agents/open-shell`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: web.url },
+    body: JSON.stringify({ agent: 'agy', alias: 'work', authMode: 'invalid' })
+  });
+  assert.equal(invalidMode.status, 400);
+
+  const unsupported = await fetch(`${web.url}/api/agents/open-shell`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: web.url },
+    body: JSON.stringify({ agent: 'command-code', alias: 'work', authMode: 'isolated' })
+  });
+  assert.equal(unsupported.status, 400);
 });

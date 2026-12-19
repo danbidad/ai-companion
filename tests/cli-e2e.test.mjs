@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { BIN_PATH, APP_VERSION } from '../src/contracts.mjs';
+import { BIN_PATH, APP_VERSION, EVENT_TYPES, TASK_STATUS } from '../src/contracts.mjs';
+import { appendEvent, createTask, indexPath, taskMetaPath } from '../src/core/store.mjs';
+import { createMcpServer } from '../src/mcp/server.mjs';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -72,6 +74,64 @@ async function cliJson(homeDir, args, options) {
     throw new Error(`Expected JSON from aic ${args.join(' ')}; got:\n${stdout}`, { cause: error });
   }
 }
+
+test('ps defaults to recent and active tasks and supports history and search filters', async t => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'aic-ps-'));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+  const fields = { agent: 'agy', role: 'reviewer', account: 'worker-a' };
+  const recent = createTask({ ...fields, status: TASK_STATUS.COMPLETED }, 'recent', { homeDir });
+  const old = createTask({ ...fields, status: TASK_STATUS.COMPLETED }, 'old', { homeDir });
+  const active = createTask({ status: TASK_STATUS.RUNNING }, 'active', { homeDir });
+  for (const task of [old, active]) {
+    await writeFile(taskMetaPath(homeDir, task.taskId), JSON.stringify({
+      ...task, updatedAt: '2020-01-01T00:00:00.000Z'
+    }));
+  }
+  await rm(indexPath(homeDir));
+  const ids = async (...args) => (await cliJson(homeDir, ['ps', ...args, '--json'])).map(task => task.taskId);
+  assert.deepEqual(await ids(), [recent.taskId, active.taskId]);
+  assert.deepEqual(await ids('--all'), [recent.taskId, active.taskId, old.taskId]);
+  assert.deepEqual(await ids('--limit', '3', '-a', 'agy'), [recent.taskId, old.taskId]);
+  assert.deepEqual(await ids('--days', '1', '-r', 'reviewer', '--account', 'worker-a', '-q', 'WORKER'), [recent.taskId]);
+});
+
+test('tool logs show call IDs and reveal details only for the selected call', async t => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'aic-tool-logs-'));
+  t.after(() => rm(homeDir, { recursive: true, force: true }));
+  const options = { homeDir };
+  const { taskId } = createTask({ status: TASK_STATUS.COMPLETED }, 'inspect calls', options);
+  for (const [type, toolCallId, summary] of [
+    [EVENT_TYPES.TOOL_START, 'call-1', 'first full command'],
+    [EVENT_TYPES.TOOL_START, 'call-2', 'second full command'],
+    [EVENT_TYPES.TOOL_END, 'call-2', 'second full command'],
+    [EVENT_TYPES.TOOL_END, 'call-1', 'first full command'],
+    [EVENT_TYPES.TOOL_START, undefined, 'legacy full command']
+  ]) {
+    appendEvent(taskId, { type, toolCallId, tool: 'commandExecution', summary }, options);
+  }
+
+  const logs = await cli(homeDir, ['logs', taskId]);
+  assert.deepEqual([...logs.stdout.matchAll(/tool\.(start|end) (call-[12])/g)].map(match => match[0]),
+    ['tool.start call-1', 'tool.start call-2', 'tool.end call-2', 'tool.end call-1']);
+  assert.doesNotMatch(logs.stdout, /full command/);
+  const watch = await cli(homeDir, ['watch', taskId]);
+  assert.match(watch.stderr, /tool\.start call-1/);
+  assert.doesNotMatch(watch.stderr, /full command/);
+  const show = await cliJson(homeDir, ['show', taskId, '--json']);
+  assert.equal(show.events[0].toolCallId, 'call-1');
+  assert.doesNotMatch(JSON.stringify(show), /full command/);
+  const response = await createMcpServer({ homeDir }).handleMessage({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_task', arguments: { taskId } }
+  });
+  const mcp = JSON.parse(response.result.content[0].text);
+  assert.deepEqual(mcp.events, show.events);
+
+  const details = await cliJson(homeDir, ['logs', taskId, '--tool-call', 'call-2']);
+  assert.deepEqual(details.map(event => [event.type, event.summary]), [
+    ['tool.start', 'second full command'],
+    ['tool.end', 'second full command']
+  ]);
+});
 
 test('account shell applies the selected profile and returns the shell exit code', async t => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'aic-shell-'));
@@ -220,7 +280,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.match(help.stdout, /Usage: aic <command>/);
   assert.match(help.stdout, /run \[prompt\.\.\.\]/);
 
-  const initialized = await cliJson(homeDir, ['init', '--no-import-codex', '--json'], { children });
+  const initialized = await cliJson(homeDir, ['init', '--json'], { children });
   assert.equal(initialized.path, path.join(homeDir, 'config.json'));
 
   const workDir = path.join(homeDir, 'workspace');
@@ -256,9 +316,9 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
     '      const call = { taskId: ctx.taskId, runNumber: ctx.runNumber, mode, model: ctx.model, sandbox: ctx.sandbox, cwd: ctx.cwd, sessionId: ctx.sessionId, prompt: ctx.prompt };',
     '      fs.appendFileSync(path.join(homeDir, "mjs-calls.jsonl"), JSON.stringify(call) + "\\n");',
     '      ctx.logRaw?.(`mock-mjs:${mode}:run${ctx.runNumber}`);',
-    '      if (ctx.schema) {',
-    '        if (!ctx.sessionId) return { rawOutput: JSON.stringify({ status: "completed", summary: "intentionally invalid first turn" }), exitCode: 0, sessionId: "native-mjs-session" };',
-    '        return { rawOutput: JSON.stringify(output), exitCode: 0, sessionId: ctx.sessionId };',
+    '      if (mode === "repair" || mode === "repair-turn") {',
+    '        if (!ctx.sessionId) return { rawOutput: "missing frontmatter", exitCode: 0, sessionId: "native-mjs-session" };',
+    '        return { rawOutput: "---\\nstatus: completed\\nsummary: Mock structured result.\\n---\\nDone.", exitCode: 0, sessionId: ctx.sessionId };',
     '      }',
     '      if (["watch", "fanin-slow", "fanin-fast", "cancel", "abandon", "mcp"].includes(mode)) {',
     '        ctx.emit({ type: "progress.report", text: `[progress 1/2] ${mode}` });',
@@ -296,7 +356,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
 
   // --agent=value and -- preserve a leading-dash token as prompt text.
   const jsonRun = await cliJson(homeDir, [
-    'run', '--agent=mock-json', '--no-protocol', '--json', '--', '--literal-mock-prompt-token'
+    'run', '--agent=mock-json', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only', '--no-protocol', '--json', '--', '--literal-mock-prompt-token'
   ], { children });
   assert.equal(jsonRun.task.agent, 'mock-json');
   assert.equal(jsonRun.result.status, 'completed');
@@ -314,10 +374,10 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.notEqual(rejectedOption.code, 0);
   assert.match(rejectedOption.stderr, /Unknown option '--running' for run/);
 
-  // Custom role supplies code-change schema. Mock output fails once, receives
-  // the saved native session for the repair turn, then validates successfully.
+  // Mock output omits frontmatter once, receives the saved native session
+  // for the repair turn, then parses status cleanly.
   const foreground = await cliJson(homeDir, [
-    'run', 'MOCK_MODE:repair', '--role', 'e2e-custom', '--schema', 'code-change', '--no-protocol', '--json'
+    'run', 'MOCK_MODE:repair', '--role', 'e2e-custom', '--json'
   ], { children });
   assert.equal(foreground.task.agent, 'mock-mjs');
   assert.equal(foreground.task.role, 'e2e-custom');
@@ -327,9 +387,8 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.equal(foreground.result.status, 'completed');
   assert.equal(foreground.result.repairAttempted, true);
   assert.equal(foreground.result.sessionId, 'native-mjs-session');
-  assert.deepEqual(foreground.result.structuredOutput, {
-    status: 'completed', summary: 'Mock structured result.', changed_files: [], verification: [], blockers: []
-  });
+  assert.equal(foreground.result.reportStatus, 'completed');
+  assert.equal(foreground.result.reportSummary, 'Mock structured result.');
   let mjsCalls = await readCalls(homeDir);
   const repairCalls = mjsCalls.filter(call => call.taskId === foreground.task.taskId && call.runNumber === 1);
   assert.equal(repairCalls.length, 2, 'an invalid schema response triggers exactly one repair execution');
@@ -365,12 +424,23 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.equal(shown.result.status, 'completed');
   const listed = await cliJson(homeDir, ['ps', '--all', '--json'], { children });
   assert.ok(Array.isArray(listed));
-  assert.ok(listed.some(task => task.taskId === foreground.task.taskId));
+  assert.deepEqual(listed.find(task => task.taskId === foreground.task.taskId), {
+    taskId: shown.task.taskId,
+    status: shown.task.status,
+    agent: shown.task.agent,
+    role: shown.task.role,
+    account: shown.task.account,
+    model: shown.task.model,
+    effort: shown.task.effort,
+    cwd: shown.task.cwd,
+    owner: shown.task.owner,
+    updatedAt: shown.task.updatedAt
+  });
 
   // A detached run reports a PID. The first watch wakes at initial_report and
   // the second watch resumes its cursor until the final result is available.
   const detached = await cliJson(homeDir, [
-    'run', 'MOCK_MODE:watch', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+    'run', 'MOCK_MODE:watch', '--agent', 'mock-mjs', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only', '--no-protocol', '--detach', '--json'
   ], { children });
   workerPids.add(detached.pid);
   assert.equal(typeof detached.taskId, 'string');
@@ -393,10 +463,10 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   // Fan-in watch --any wakes when either detached task completes while keeping
   // both task snapshots in the returned report; --all then drains the other.
   const fanInSlow = await cliJson(homeDir, [
-    'run', 'MOCK_MODE:fanin-slow', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+    'run', 'MOCK_MODE:fanin-slow', '--agent', 'mock-mjs', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only', '--no-protocol', '--detach', '--json'
   ], { children });
   const fanInFast = await cliJson(homeDir, [
-    'run', 'MOCK_MODE:fanin-fast', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+    'run', 'MOCK_MODE:fanin-fast', '--agent', 'mock-mjs', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only', '--no-protocol', '--detach', '--json'
   ], { children });
   for (const run of [fanInSlow, fanInFast]) {
     workerPids.add(run.pid);
@@ -422,7 +492,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
 
   // Cancel an active detached worker and confirm the returned core task state.
   const toCancel = await cliJson(homeDir, [
-    'run', 'MOCK_MODE:cancel', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+    'run', 'MOCK_MODE:cancel', '--agent', 'mock-mjs', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only', '--no-protocol', '--detach', '--json'
   ], { children });
   workerPids.add(toCancel.pid);
   await waitForCall(homeDir, call => call.taskId === toCancel.taskId && call.mode === 'cancel');
@@ -441,7 +511,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
 
   // Kill one intentionally stuck detached worker so CLI gc reaps it as lost.
   const abandoned = await cliJson(homeDir, [
-    'run', 'MOCK_MODE:abandon', '--agent', 'mock-mjs', '--no-protocol', '--detach', '--json'
+    'run', 'MOCK_MODE:abandon', '--agent', 'mock-mjs', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only', '--no-protocol', '--detach', '--json'
   ], { children });
   workerPids.add(abandoned.pid);
   await waitForCall(homeDir, call => call.taskId === abandoned.taskId && call.mode === 'abandon');
@@ -467,7 +537,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.ok(mcpRoles.roles.some(role => role.name === 'e2e-custom'));
   const mcpRun = parseToolValue(await mcp.request(4, 'tools/call', {
     name: 'run_task', arguments: {
-      prompt: 'MOCK_MODE:mcp', agent: 'mock-mjs', model: 'mcp-fixture-model',
+      prompt: 'MOCK_MODE:mcp', agent: 'mock-mjs', model: 'mcp-fixture-model', effort: 'medium',
       sandbox: 'workspace-write', cwd: workDir, noProtocol: true
     }
   }));
@@ -500,15 +570,8 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
     }
   };
   config.agents ??= {};
-  config.agents['mock-mjs'] = {
-    defaultModel: 'mjs-default-model',
-    roles: {
-      'e2e-fallback': { model: 'mjs-override-model', effort: 'low' }
-    }
-  };
-  config.agents['mock-json'] = {
-    defaultModel: 'json-default-model'
-  };
+  config.agents['mock-mjs'] = {};
+  config.agents['mock-json'] = {};
   await writeFile(path.join(homeDir, 'config.json'), JSON.stringify(config, null, 2));
 
   rolesConfig['e2e-fallback'] = {
@@ -517,7 +580,10 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
     model: 'missing-model',
     effort: 'high',
     sandbox: 'read-only',
-    cwd: workDir
+    cwd: workDir,
+    candidates: [
+      { id: 'fallback', agent: 'mock-mjs', model: 'mjs-override-model', effort: 'low', sandbox: 'read-only' }
+    ]
   };
   rolesConfig['e2e-default-model'] = {
     description: 'Role using default model.',
@@ -536,12 +602,11 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.equal(fallbackPreview.plan.model, 'mjs-override-model');
   assert.equal(fallbackPreview.plan.effort, 'low');
 
-  const defaultModelPreview = await cliJson(homeDir, [
-    'run', '--role', 'e2e-default-model', '--agent', 'mock-json', '--dry-run', '--json', 'probe'
-  ], { children });
-  assert.equal(defaultModelPreview.plan.agent, 'mock-json');
-  assert.equal(defaultModelPreview.plan.model, 'json-default-model');
-  assert.equal(defaultModelPreview.plan.effort, 'medium');
+  const missingModelPreview = await runProcess(process.execPath, [
+    BIN_PATH, 'run', '--role', 'e2e-default-model', '--agent', 'mock-json', '--dry-run', '--json', 'probe'
+  ], { homeDir, children });
+  assert.notEqual(missingModelPreview.code, 0);
+  assert.match(missingModelPreview.stderr, /A model is required/);
 
   await mcp.close();
   mcp = createMcpClient(homeDir, children);
@@ -566,7 +631,7 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.match(helpRun.stdout, /--exclude <a,b>/);
 
   const excludePreview = await cliJson(homeDir, [
-    'run', '--agent', 'mock-mjs', '--exclude', 'acc-a,acc-b', '--dry-run', '--json', 'probe'
+    'run', '--agent', 'mock-mjs', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only', '--exclude', 'acc-a,acc-b', '--dry-run', '--json', 'probe'
   ], { children });
   assert.equal(excludePreview.plan.exclude, 'acc-a,acc-b');
 

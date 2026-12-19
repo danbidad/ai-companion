@@ -82,14 +82,14 @@ function invocation(command, args, options) {
   return [process.env.ComSpec || 'cmd.exe', ['/d', '/v:off', '/s', '/c', '"' + line + '"'], { windowsVerbatimArguments: true }];
 }
 
-export async function checkBinaryAvailability(candidates, versionArgs = ['--version']) {
+export async function checkBinaryAvailability(candidates, versionArgs = ['--version'], options = {}) {
   let reason = 'Executable not found';
   for (const command of (Array.isArray(candidates) ? candidates : [candidates])) {
     try {
-      const binary = resolveBinary(command);
+      const binary = resolveBinary(command, options);
       if (!binary) continue;
       const signal = AbortSignal.timeout(8000);
-      const child = spawnAgentProcess(binary, versionArgs, { signal, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawnAgentProcess(binary, versionArgs, { ...options, signal, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       let spawnError;
@@ -158,7 +158,7 @@ export function createLineSplitter(onLine) {
 
 export function nativeCapabilities(multiAccount, quotaAware = false) {
   return {
-    streaming: true, resume: true, structuredOutput: 'native',
+    streaming: true, resume: true,
     sandboxModes: [...SANDBOX_MODES], multiAccount, quotaAware
   };
 }

@@ -1,4 +1,7 @@
+import os from 'node:os';
+import path from 'node:path';
 import { EVENT_TYPES } from '../../contracts.mjs';
+import { readJsonSafe } from '../../utils/fs.mjs';
 import { asOutput, checkBinaryAvailability, classifyCommonFailure, failureInfo, nativeCapabilities } from '../common.mjs';
 import { parseJsonLine, runCli } from '../cli-process.mjs';
 
@@ -16,7 +19,7 @@ export function parseClaudeStreamEvent(obj) {
     for (const block of obj.message?.content ?? []) {
       if (block.type === 'tool_use') {
         const tool = block.name ?? 'tool';
-        events.push({ type: EVENT_TYPES.TOOL_START, tool }, { type: EVENT_TYPES.ACTIVITY, phase: 'running', label: tool });
+        events.push({ type: EVENT_TYPES.TOOL_START, tool, toolCallId: block.id, input: block.input }, { type: EVENT_TYPES.ACTIVITY, phase: 'running', label: tool });
       } else if (block.type === 'text' && typeof block.text === 'string' && block.text) {
         texts.push(block.text);
         events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text: block.text });
@@ -51,12 +54,23 @@ export function createClaudeAdapter({ command = 'claude', args: prefix = [], spa
     checkAvailability: () => checkBinaryAvailability(command),
     classifyFailure: classifyCommonFailure,
     resolveAccountEnv,
+    readAccountIdentity({ home }) {
+      const userHome = os.homedir();
+      const defaultHome = path.join(userHome, '.claude');
+      const profileHome = home ? path.resolve(home) : defaultHome;
+      const paths = [path.join(profileHome, '.claude.json')];
+      if (path.relative(profileHome, defaultHome) === '') paths.push(path.join(userHome, '.claude.json'));
+      for (const file of paths) {
+        const email = readJsonSafe(file)?.oauthAccount?.emailAddress;
+        if (typeof email === 'string' && email.trim()) return email.trim();
+      }
+      return null;
+    },
     execute(ctx) {
       const args = [...prefix, '-p', ctx.prompt, '--output-format', 'stream-json', '--verbose'];
       if (ctx.sessionId) args.push('--resume', ctx.sessionId);
       if (ctx.model) args.push('--model', ctx.model);
       if (ctx.effort) args.push('--effort', ctx.effort);
-      if (ctx.schema || ctx.schemaPath) args.push('--json-schema', ctx.schema ? JSON.stringify(ctx.schema) : ctx.schemaPath);
       if (ctx.sandbox === 'danger') args.push('--dangerously-skip-permissions');
       else args.push('--permission-mode', ctx.sandbox === 'workspace-write' ? 'acceptEdits' : 'plan');
       return runCli(ctx, {

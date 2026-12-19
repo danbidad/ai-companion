@@ -1,0 +1,6 @@
+interface:
+  display_name: "Handon"
+  short_description: "루트 HANDOFF.md를 읽어 이전 세션 작업을 이어받음"
+
+policy:
+  allow_implicit_invocation: false

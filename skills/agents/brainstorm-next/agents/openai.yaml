@@ -1,0 +1,6 @@
+interface:
+  display_name: "Brainstorm Next"
+  short_description: ".brainstorm/의 탐색중 주제를 질문으로 다듬어 요구사항·스펙 확정"
+
+policy:
+  allow_implicit_invocation: false

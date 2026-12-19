@@ -1,9 +1,66 @@
 import { EVENT_TYPES } from '../../contracts.mjs';
 import { asOutput, checkBinaryAvailability, classifyCommonFailure, failureInfo, nativeCapabilities } from '../common.mjs';
 import { parseJsonLine, runCli } from '../cli-process.mjs';
-import { createAgyQuotaProvider } from './quota.mjs';
+import { buildAgyExecutionEnv, createAgyQuotaProvider, resolveAgyAccountEnv, resolveAgyAccountUnset } from './quota.mjs';
 
-export function parseAgyStreamEvent(obj, activeTools = new Set()) {
+const parserStates = new WeakMap();
+
+function getParserState(stateOrTools) {
+  if (stateOrTools && typeof stateOrTools === 'object' && !(stateOrTools instanceof Set)
+    && stateOrTools.activeTools instanceof Set && stateOrTools.responseBuffers instanceof Map) {
+    return stateOrTools;
+  }
+  const activeTools = stateOrTools instanceof Set ? stateOrTools : new Set();
+  let state = parserStates.get(activeTools);
+  if (!state) {
+    state = { activeTools, responseBuffers: new Map(), lastActivityKey: null };
+    parserStates.set(activeTools, state);
+  }
+  return state;
+}
+
+export function createAgyStreamState() {
+  return { activeTools: new Set(), responseBuffers: new Map(), lastActivityKey: null };
+}
+
+function looksLikeStructuredJson(text) {
+  if (typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return false;
+  try {
+    const value = JSON.parse(trimmed);
+    return value !== null && typeof value === 'object';
+  } catch {
+    return false;
+  }
+}
+
+function flushResponseBuffer(state, key, events) {
+  const buffered = state.responseBuffers.get(key);
+  state.responseBuffers.delete(key);
+  if (typeof buffered !== 'string') return;
+  const cleaned = buffered.trim();
+  if (!cleaned || looksLikeStructuredJson(cleaned)) return;
+  state.lastActivityKey = null;
+  events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text: cleaned });
+}
+
+function flushOtherResponseBuffers(state, keepKey, events) {
+  for (const key of [...state.responseBuffers.keys()]) {
+    if (key !== keepKey) flushResponseBuffer(state, key, events);
+  }
+}
+
+function emitActivityOnce(state, phase, label, events) {
+  const key = `${phase}:${label}`;
+  if (state.lastActivityKey === key) return;
+  state.lastActivityKey = key;
+  events.push({ type: EVENT_TYPES.ACTIVITY, phase, label });
+}
+
+export function parseAgyStreamEvent(obj, stateOrTools = new Set()) {
+  const state = getParserState(stateOrTools);
+  const { activeTools } = state;
   const type = obj?.type ?? obj?.event;
   const step = obj?.step_update;
   const result = obj?.result;
@@ -15,50 +72,83 @@ export function parseAgyStreamEvent(obj, activeTools = new Set()) {
   const content = obj.message?.content ?? obj.content;
   const blocks = Array.isArray(content) ? content : [obj];
   if (['result', 'final', 'completed'].includes(type) || obj.is_final === true) {
+    flushOtherResponseBuffers(state, null, events);
     const output = obj.structured_output ?? result?.structured_output ?? result?.response
       ?? result?.text ?? result ?? obj.output ?? obj.text ?? content;
     if (output !== undefined) parsed.output = asOutput(output);
     if (result?.usage) parsed.metadata = { tokenUsage: result.usage };
   } else if (type === 'step_update' && step) {
+    const key = `${sessionId ?? ''}:${step.step_index ?? ''}`;
+    if (step.step_type !== 'agent_response') flushOtherResponseBuffers(state, null, events);
     if (step.step_type === 'tool') {
       const tool = step.tool_name ?? step.tool_info?.name ?? 'tool';
-      const key = `${sessionId ?? ''}:${step.step_index}`;
+      const toolCallId = step.step_index == null ? undefined : key;
+      const input = step.tool_info?.input ?? step.tool_info?.parameters;
       if (!activeTools.has(key)) {
-        events.push({ type: EVENT_TYPES.TOOL_START, tool }, { type: EVENT_TYPES.ACTIVITY, phase: 'running', label: tool });
+        state.lastActivityKey = null;
+        events.push({ type: EVENT_TYPES.TOOL_START, tool, toolCallId, input });
       }
       if (step.state === 'DONE') {
-        events.push({ type: EVENT_TYPES.TOOL_END, tool, ok: !step.tool_info?.error });
+        state.lastActivityKey = null;
+        events.push({ type: EVENT_TYPES.TOOL_END, tool, toolCallId, input, ok: !(step.tool_info?.error || step.error) });
         activeTools.delete(key);
       } else {
         activeTools.add(key);
       }
-    } else if (step.step_type === 'agent_response' && typeof step.text_delta === 'string' && step.text_delta) {
-      parsed.text = step.text_delta;
-      events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text: step.text_delta });
+    } else if (step.step_type === 'checkpoint') {
+      emitActivityOnce(state, 'running', 'Checkpoint', events);
+    } else if (step.step_type === 'agent_response') {
+      flushOtherResponseBuffers(state, key, events);
+      const delta = typeof step.text_delta === 'string' ? step.text_delta : '';
+      if (delta) parsed.text = delta;
+      if (step.state === 'ACTIVE') {
+        if (delta) state.responseBuffers.set(key, (state.responseBuffers.get(key) ?? '') + delta);
+        emitActivityOnce(state, 'running', 'Agent message', events);
+      } else if (step.state === 'DONE') {
+        if (delta && !looksLikeStructuredJson(delta)) {
+          state.responseBuffers.set(key, (state.responseBuffers.get(key) ?? '') + delta);
+        }
+        flushResponseBuffer(state, key, events);
+      } else if (delta) {
+        if (!looksLikeStructuredJson(delta)) {
+          state.responseBuffers.set(key, (state.responseBuffers.get(key) ?? '') + delta);
+        }
+        flushResponseBuffer(state, key, events);
+      }
     } else if (['thinking', 'thought', 'reasoning'].includes(step.step_type)) {
-      events.push({ type: EVENT_TYPES.ACTIVITY, phase: 'planning', label: 'Thinking' });
+      emitActivityOnce(state, 'planning', 'Thinking', events);
     }
   } else if (['thinking', 'thought', 'reasoning'].includes(type)) {
-    events.push({ type: EVENT_TYPES.ACTIVITY, phase: 'planning', label: 'Thinking' });
+    flushOtherResponseBuffers(state, null, events);
+    emitActivityOnce(state, 'planning', 'Thinking', events);
   } else if (['tool_end', 'tool_result', 'tool_call_update'].includes(type)) {
+    flushOtherResponseBuffers(state, null, events);
+    state.lastActivityKey = null;
     events.push({
       type: EVENT_TYPES.TOOL_END, tool: obj.name ?? obj.tool_name ?? obj.tool ?? 'tool',
+      toolCallId: obj.tool_call_id ?? obj.tool_use_id,
       ok: !(obj.error || obj.is_error || obj.status === 'failed')
     });
   } else if (['tool', 'tool_use', 'tool_call', 'tool_start', 'assistant', 'message', 'text'].includes(type)
     && (obj.role ?? obj.message?.role ?? 'assistant') === 'assistant') {
+    flushOtherResponseBuffers(state, null, events);
     const texts = [];
     for (const block of blocks) {
       if (['tool', 'tool_use', 'tool_call', 'tool_start'].includes(block.type ?? type)) {
         const tool = block.name ?? block.tool_name ?? block.tool ?? 'tool';
-        events.push({ type: EVENT_TYPES.TOOL_START, tool }, { type: EVENT_TYPES.ACTIVITY, phase: 'running', label: tool });
+        const toolCallId = block.tool_call_id ?? block.tool_use_id ?? block.id;
+        state.lastActivityKey = null;
+        events.push({ type: EVENT_TYPES.TOOL_START, tool, toolCallId, input: block.input });
       } else if (['thinking', 'thought', 'reasoning'].includes(block.type)) {
-        events.push({ type: EVENT_TYPES.ACTIVITY, phase: 'planning', label: 'Thinking' });
+        emitActivityOnce(state, 'planning', 'Thinking', events);
       } else {
         const text = block.text ?? block.delta?.text ?? (typeof content === 'string' ? content : obj.message?.text);
         if (typeof text === 'string' && text) {
           texts.push(text);
-          events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text });
+          if (!looksLikeStructuredJson(text)) {
+            state.lastActivityKey = null;
+            events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text });
+          }
         }
       }
     }
@@ -82,22 +172,25 @@ export function createAgyAdapter({ command = 'agy', args: prefix = [], spawnComm
     id: 'agy',
     displayName: 'Antigravity CLI',
     kind: 'native',
-    capabilities: nativeCapabilities(false),
+    capabilities: nativeCapabilities(true, true),
     quotaProvider: createAgyQuotaProvider(command, prefix, spawnCommand),
     checkAvailability: () => checkBinaryAvailability(command),
     classifyFailure: classifyCommonFailure,
+    resolveAccountEnv: resolveAgyAccountEnv,
+    resolveAccountUnset: resolveAgyAccountUnset,
     execute(ctx) {
-      const args = [...prefix, '-p', ctx.prompt, '--output-format', 'stream-json'];
+      const account = { ...ctx.accountProfile, home: ctx.accountHome ?? ctx.accountProfile?.home };
+      const args = [...prefix, '--output-format', 'stream-json'];
       if (ctx.sessionId) args.push('--resume', ctx.sessionId);
       if (ctx.model) args.push('--model', ctx.model);
       if (ctx.effort) args.push('--effort', ctx.effort);
-      if (ctx.schemaPath) args.push('--json-schema', ctx.schemaPath);
       if (ctx.sandbox === 'danger') args.push('--dangerously-skip-permissions');
       else args.push('--mode', ctx.sandbox === 'workspace-write' ? 'accept-edits' : 'plan');
-      const activeTools = new Set();
+      const state = createAgyStreamState();
       return runCli(ctx, {
-        command, args, spawnCommand, onLine: line => parseAgyStreamEvent(parseJsonLine(line), activeTools),
-        env: { ...process.env, ...ctx.env }
+        command, args, input: ctx.prompt, spawnCommand,
+        onLine: line => parseAgyStreamEvent(parseJsonLine(line), state),
+        env: buildAgyExecutionEnv(process.env, ctx.env, { account, authMode: ctx.accountAuthMode })
       });
     }
   };

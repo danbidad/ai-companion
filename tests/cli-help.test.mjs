@@ -30,10 +30,16 @@ test('renderHelp covers overview, commands, aliases, topics, all, and search', (
   assert.match(lsHelp, /^Usage: aic ps /);
   assert.match(lsHelp, /Aliases: ls, status/);
   assert.match(lsHelp, /Examples:/);
+  assert.match(lsHelp, /today or yesterday/);
+  for (const option of ['--days', '--role', '--account', '--query']) assert.ok(lsHelp.includes(option));
+  assert.throws(() => parseArgs(['ps', '--days', '0']), /requires an integer/);
 
   const aiTopic = renderHelp('AI');
   assert.match(aiTopic, /^ai - Guide for AI agents/);
   assert.match(aiTopic, /--wake-on-alert/);
+  assert.match(aiTopic, /aic roles, aic agents/);
+  assert.doesNotMatch(aiTopic, /aic roles --json/);
+  assert.match(renderHelp('roles'), /aic roles --json/);
 
   const topicList = renderHelp('topics');
   for (const name of Object.keys(topics)) assert.match(topicList, new RegExp(`\\b${name}\\b`));

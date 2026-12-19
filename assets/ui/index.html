@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="ko" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>__APP_NAME__</title>
+  <title>__APP_NAME__ 대시보드</title>
   <link rel="icon" href="data:,">
   <style>
     :root {
@@ -41,7 +41,7 @@
     [hidden] { display: none !important; }
     .shell { max-width: 1536px; margin-inline: auto; padding-inline: clamp(16px, 4vw, 60px); }
     header { border-bottom: 1px solid var(--line); background: var(--panel); }
-    .masthead, .toolbar, .actions, .filters, .pane-heading, .tabs, .card-heading, .chips {
+    .masthead, .toolbar, .actions, .filters, .pane-heading, .card-heading, .chips {
       display: flex; align-items: center; gap: 10px;
     }
     .masthead { min-height: 76px; flex-wrap: wrap; justify-content: space-between; padding-block: 12px; }
@@ -76,15 +76,62 @@
     .badge.failed { color: var(--failed); }
     .chips { gap: 5px; flex-wrap: wrap; margin-top: 8px; color: var(--muted); }
     .chip { font-size: .79rem; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; overflow-wrap: anywhere; }
-    .task-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; color: var(--muted); font-size: .83rem; }
+    .heading-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
+    .task-links { display: inline-flex; align-items: center; gap: 6px; }
+    .task-links a { color: var(--accent); text-decoration: none; font-size: .84rem; white-space: nowrap; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; background: var(--panel); }
+    .task-links a:hover { border-color: var(--accent); background: var(--selected); }
+    .task-links a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .doc-menu { position: relative; }
+    .doc-menu-trigger {
+      list-style: none; cursor: pointer; user-select: none;
+      display: inline-flex; align-items: center; gap: 6px;
+      color: var(--accent); font-size: .84rem; white-space: nowrap;
+      border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; background: var(--panel);
+    }
+    .doc-menu-trigger::-webkit-details-marker { display: none; }
+    .doc-menu-trigger::after {
+      content: ''; width: 6px; height: 6px;
+      border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+      transform: translateY(-1px) rotate(45deg); transition: transform .12s ease;
+    }
+    .doc-menu[open] .doc-menu-trigger::after { transform: translateY(2px) rotate(-135deg); }
+    .doc-menu-trigger:hover, .doc-menu[open] .doc-menu-trigger { border-color: var(--accent); background: var(--selected); }
+    .doc-menu-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .doc-menu-list {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
+      min-width: 180px; max-width: min(260px, calc(100vw - 40px));
+      max-height: min(460px, 65vh); overflow-y: auto;
+      padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, .28);
+      display: grid; gap: 3px;
+    }
+    .doc-menu-group { display: grid; gap: 1px; }
+    .doc-menu-group + .doc-menu-group { margin-top: 3px; padding-top: 5px; border-top: 1px solid var(--line); }
+    .doc-menu-label { padding: 2px 8px; color: var(--muted); font: .76rem/1.4 var(--mono); }
+    .task-links .doc-menu-list a {
+      display: block; border: 0; border-radius: 5px; padding: 5px 8px; background: transparent;
+    }
+    .task-links .doc-menu-list a:hover { background: var(--selected); }
+    .task-links .doc-menu-list a:focus-visible { outline-offset: -2px; }
+    .task-times { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
+    .task-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; margin-top: 8px; color: var(--muted); font-size: .83rem; }
     .progress-label { margin-top: 7px; overflow-wrap: anywhere; color: var(--text); font-size: .85rem; }
     progress { appearance: none; display: block; height: 4px; width: 100%; margin-top: 6px; border: 0; background: var(--line); border-radius: 10px; }
     progress::-webkit-progress-bar { background: var(--line); border-radius: 10px; }
     progress::-webkit-progress-value { background: var(--accent); border-radius: 10px; }
     progress::-moz-progress-bar { background: var(--accent); border-radius: 10px; }
-    .tabs { gap: 22px; border-bottom: 1px solid var(--line); padding: 0 16px; }
-    .tabs button { padding: 12px 0 10px; background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); }
-    .tabs button[aria-selected="true"] { color: var(--accent); border-color: var(--accent); }
+    .tab-strip { display: flex; gap: 2px; border-bottom: 1px solid var(--line); padding: 6px 12px 0; overflow-x: auto; }
+    .tab-strip button {
+      flex: 0 0 auto; white-space: nowrap; color: var(--muted); background: transparent;
+      border: 1px solid transparent; border-top-width: 3px; border-radius: 7px 7px 0 0;
+      padding: 7px 12px 8px;
+    }
+    .tab-strip button:hover:not(:disabled) { color: var(--text); background: var(--raised); border-color: transparent; }
+    .tab-strip button:is([aria-selected="true"], [aria-current="page"]) {
+      color: var(--accent); background: var(--selected); border-color: var(--line);
+      border-top-color: var(--accent); border-bottom-color: transparent; font-weight: 600;
+    }
+    .tab-strip button:focus-visible { outline-offset: -4px; }
     .tab-panel { padding: 14px 16px; max-height: 63vh; overflow: auto; }
     .empty { color: var(--muted); padding: 14px 16px; margin: 0; }
     .timeline { margin: 0; padding: 0; list-style: none; }
@@ -102,10 +149,8 @@
     .quota dl { margin: 8px 0 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; }
     .quota dt { color: var(--muted); overflow-wrap: anywhere; }
     .quota dd { margin: 0; font-family: var(--mono); }
-    .view-nav, .settings-nav, .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-    .view-nav button[aria-current], .settings-nav button[aria-pressed="true"] {
-      color: var(--accent); border-color: var(--accent); background: var(--selected);
-    }
+    .settings-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .view-nav { max-width: 100%; padding-inline: 0; }
     #settings-view { padding-block: 22px 32px; }
     .settings-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px; }
     .settings-heading h2 { font-size: 1.4rem; }
@@ -113,11 +158,17 @@
     #settings-feedback, #raw-feedback { margin: 0; overflow-wrap: anywhere; }
     #settings-feedback:not(:empty) { margin-top: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; }
     .settings-pane { margin-top: 16px; }
-    .settings-nav { padding: 10px 16px; border-bottom: 1px solid var(--line); }
-    .settings-nav button { text-align: left; }
     #settings-editor { min-inline-size: 0; border: 0; margin: 0; padding: 16px; }
     .settings-heading + .settings-grid, .settings-grid + .settings-heading { margin-top: 16px; }
     .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 14px 20px; }
+    .connection-panel { margin: 14px 0 22px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+    .connection-panel .settings-grid { margin-bottom: 12px; }
+    .connection-fields { grid-template-columns: minmax(8rem, 1fr) minmax(0, 3fr); }
+    .connection-panel details > .settings-grid { margin-top: 12px; }
+    .connection-panel details + button { margin-top: 12px; }
+    .connection-status { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; margin: 8px 0; overflow-wrap: anywhere; }
+    #settings-editor .account-table-scroll + h3 { margin-top: 18px; }
+    @media (max-width: 540px) { .connection-fields { grid-template-columns: minmax(0, 1fr); } }
     .agent-defaults { grid-template-columns: minmax(0, 27rem) repeat(2, minmax(0, 11rem)) minmax(0, 1fr); }
     .setting-field { display: grid; align-content: start; gap: 5px; min-width: 0; color: var(--muted); }
     .setting-field.wide { grid-column: 1 / -1; }
@@ -131,37 +182,73 @@
     .settings-item-bar { margin-bottom: 16px; }
     .settings-item-bar select { max-width: 100%; min-width: min(100%, 215px); }
     .settings-item-bar > label { display: grid; gap: 4px; color: var(--muted); }
-    .accounts { width: 100%; min-width: 760px; border-collapse: collapse; table-layout: fixed; }
+    .account-table-scroll { container-type: inline-size; }
+    .accounts {
+      --account-priority-width: 115px;
+      --account-quota-width: 96px;
+      --account-toggle-width: 66px;
+      --account-action-width: 150px;
+      --account-controls-width: calc(var(--account-priority-width) + 2 * var(--account-quota-width)
+        + 2 * var(--account-toggle-width) + var(--account-action-width));
+      --account-full-width: max(760px, 100cqw);
+      --account-alias-width: calc(var(--account-full-width) * .1);
+      --account-home-width: calc((var(--account-full-width) - var(--account-controls-width) - var(--account-alias-width)) * .75);
+      width: calc(var(--account-controls-width) + var(--account-alias-width) + var(--account-home-width));
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
     .accounts td, .accounts th { border-bottom: 1px solid var(--line); padding: 6px; text-align: left; overflow-wrap: anywhere; }
     .accounts th { color: var(--muted); font-weight: 500; }
-    .accounts .account-alias { width: 20%; }
-    .accounts .account-priority { width: 115px; }
+    .accounts .account-alias { width: var(--account-alias-width); }
+    .accounts .account-priority { width: var(--account-priority-width); }
     .accounts .account-priority select { width: 100%; padding-inline: 6px; background: var(--raised); }
-    .accounts .account-quota { width: 96px; }
+    .accounts .account-quota { width: var(--account-quota-width); }
     .accounts .account-quota input { padding-inline: 6px; }
-    .accounts .account-enabled { width: 66px; }
+    .accounts .account-enabled { width: var(--account-toggle-width); }
     .accounts td.account-enabled { text-align: center; }
-    .accounts .account-action { width: 82px; }
+    .accounts .account-exclusive { width: var(--account-toggle-width); }
+    .accounts td.account-exclusive { text-align: center; }
+    .accounts .account-action { width: var(--account-action-width); }
+    .account-action-buttons { display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; }
+    .account-action-buttons button { white-space: nowrap; }
     .table-scroll { overflow-x: auto; margin-top: 12px; }
-    .roles-table { width: 100%; min-width: 820px; border-collapse: collapse; table-layout: fixed; }
+    .roles-table { width: 100%; min-width: 900px; border-collapse: collapse; table-layout: fixed; }
     .roles-table th, .roles-table td { padding: 7px 6px; text-align: left; vertical-align: top; }
     .roles-table thead th { color: var(--muted); font-weight: 500; border-bottom: 2px solid var(--line); }
-    .roles-table tbody:nth-child(odd) { background: var(--raised); }
-    .roles-table tbody tr:last-child td,
-    .roles-table tbody tr:first-child td[rowspan] { border-bottom: 1px solid var(--line); }
+    .roles-table tbody + tbody { border-top: 4px solid color-mix(in srgb, var(--accent) 75%, var(--line)); }
+    .roles-table tbody:focus-within { background: var(--selected); }
     .roles-table tbody tr:first-child td { padding-bottom: 4px; }
     .roles-table tbody tr:last-child td { padding-top: 4px; padding-bottom: 10px; }
-    .roles-table input, .roles-table select, .roles-table textarea { width: 100%; min-width: 0; background: var(--panel); }
+    .roles-table input:not([type="checkbox"]), .roles-table select, .roles-table textarea { width: 100%; min-width: 0; background: var(--panel); }
     .roles-table textarea { resize: vertical; }
-    .roles-table .role-col-name { width: 13%; }
-    .roles-table .role-col-agent { width: 13%; }
-    .roles-table .role-col-model { width: 26%; }
-    .roles-table .role-col-effort { width: 12%; }
-    .roles-table .role-col-sandbox { width: 14%; }
-    .roles-table .role-col-quota { width: 10%; }
-    .roles-table .role-col-action { width: 82px; }
+    .roles-table .role-col-name { width: 12%; }
+    .roles-table .role-col-agent { width: 12%; }
+    .roles-table .role-col-model { width: 24%; }
+    .roles-table .role-col-effort { width: 11%; }
+    .roles-table .role-col-sandbox { width: 13%; }
+    .roles-table .role-col-quota { width: 9%; }
+    .roles-table .role-col-nodeleg { width: 92px; }
+    .roles-table td.role-nodeleg { text-align: center; vertical-align: middle; }
+    .role-main-controls { display: flex; align-items: center; justify-content: center; gap: 4px; }
+    .role-main-controls .role-move { margin: 0; }
+    .roles-table .role-col-action { width: 105px; }
+    .role-actions { display: grid; gap: 5px; }
+    .role-actions .role-move { margin-bottom: 0; }
+    .role-move { display: flex; gap: 4px; margin-bottom: 5px; }
+    .role-move button { min-width: 28px; padding: 3px 5px; }
+    .role-candidates { margin-left: 20px; padding-left: 12px; border-left: 2px solid var(--line); }
+    .role-candidate { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto;
+      align-items: end; gap: 8px; padding: 8px 0; }
+    .role-candidate .role-move { align-items: center; margin: 0; }
     .cell-field { display: grid; gap: 3px; color: var(--muted); font-size: .86rem; }
     .cell-field > input, .cell-field > select, .cell-field > textarea { font-size: 14px; }
+    .role-detail-grid { display: grid; grid-template-columns: minmax(220px, 35%) minmax(0, 1fr); gap: 12px; align-items: stretch; }
+    .role-detail-stack { display: grid; gap: 8px; align-content: start; }
+    .role-detail-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; align-items: start; }
+    .role-detail-stack .cell-field > select { width: clamp(140px, 42%, 180px); }
+    .role-detail-row .cell-field > select { width: 100%; }
+    .role-detail-inst { grid-template-rows: auto 1fr; }
+    .role-detail-inst > textarea { height: 100%; min-height: 82px; }
     .settings-pane .settings-heading + .settings-heading,
     .account-table-scroll + .settings-heading,
     .empty + .settings-heading,
@@ -204,50 +291,60 @@
     <div class="shell masthead">
       <div class="brand">
         <h1>__APP_NAME__</h1>
-        <span id="connection" class="connection" role="status">Reconnecting</span>
+        <span id="connection" class="connection" role="status">다시 연결 중</span>
       </div>
-      <nav class="view-nav" aria-label="Dashboard">
-        <button id="nav-tasks" type="button" aria-controls="tasks-view" aria-current="page">Tasks</button>
-        <button id="nav-settings" type="button" aria-controls="settings-view">Settings</button>
+      <nav class="view-nav tab-strip" aria-label="대시보드">
+        <button id="nav-tasks" type="button" aria-controls="tasks-view" aria-current="page">작업</button>
+        <button id="nav-settings" type="button" aria-controls="settings-view">설정</button>
       </nav>
       <div class="actions">
-        <button id="theme" type="button">Light mode</button>
-        <button id="quota" type="button" aria-haspopup="dialog">Quota</button>
+        <button id="theme" type="button">밝은 테마</button>
+        <button id="quota" type="button" aria-haspopup="dialog">쿼터</button>
       </div>
     </div>
   </header>
   <main class="shell">
     <div id="tasks-view">
     <div class="toolbar">
-      <ul class="summary" aria-label="Task totals">
-        <li><strong class="running" id="count-running">0</strong>Running</li>
-        <li><strong class="completed" id="count-completed">0</strong>Completed</li>
-        <li><strong class="failed" id="count-failed">0</strong>Failed</li>
-        <li><strong class="warning" id="count-warning">0</strong>Warnings</li>
+      <ul class="summary" aria-label="작업 집계">
+        <li><strong class="running" id="count-running">0</strong>실행 중</li>
+        <li><strong class="completed" id="count-completed">0</strong>완료</li>
+        <li><strong class="failed" id="count-failed">0</strong>실패</li>
+        <li><strong class="warning" id="count-warning">0</strong>경고</li>
       </ul>
       <div class="filters">
-        <label>Agent <select id="agent"><option value="">All agents</option></select></label>
-        <label>Status <select id="status"><option value="">All states</option></select></label>
+        <label>기간 <select id="range">
+          <option value="1">오늘</option>
+          <option value="2" selected>오늘·어제</option>
+          <option value="7">최근 7일</option>
+          <option value="30">최근 30일</option>
+          <option value="all">전체</option>
+        </select></label>
+        <label>에이전트 <select id="agent"><option value="">모든 에이전트</option></select></label>
+        <label>계정 <select id="account"><option value="">모든 계정</option></select></label>
+        <label>역할 <select id="role"><option value="">모든 역할</option></select></label>
+        <label>검색 <input id="search" type="search" placeholder="ID·에이전트·계정·역할"></label>
+        <label>상태 <select id="status"><option value="">모든 상태</option></select></label>
       </div>
     </div>
     <div class="workspace">
       <section class="pane" aria-labelledby="tasks-title">
-        <div class="pane-heading"><h2 id="tasks-title">Tasks</h2><span id="list-count" class="badge"></span></div>
-        <div id="task-list" class="task-list"><p class="empty">Loading tasks…</p></div>
+        <div class="pane-heading"><h2 id="tasks-title">작업</h2><span id="list-count" class="badge"></span></div>
+        <div id="task-list" class="task-list"><p class="empty">작업 불러오는 중…</p></div>
       </section>
       <section class="pane" aria-labelledby="detail-title">
-        <div class="pane-heading"><h2 id="detail-title">Task details</h2><button id="cancel" class="cancel" type="button" hidden>Cancel</button></div>
+        <div class="pane-heading"><h2 id="detail-title">작업 상세</h2><div class="heading-actions"><span id="task-links" class="task-links"></span><button id="cancel" class="cancel" type="button" hidden>취소</button></div></div>
         <p id="feedback" role="status"></p>
-        <p id="no-selection" class="empty">Select a task to see its timeline, result, and metadata.</p>
+        <p id="no-selection" class="empty">작업을 선택하면 진행 기록, 결과, 메타데이터를 볼 수 있습니다.</p>
         <div id="detail" hidden>
-          <div class="tabs" role="tablist" aria-label="Task details">
-            <button id="tab-timeline" type="button" role="tab" aria-controls="panel-timeline" aria-selected="true">Timeline</button>
-            <button id="tab-result" type="button" role="tab" aria-controls="panel-result" aria-selected="false" tabindex="-1">Result</button>
-            <button id="tab-meta" type="button" role="tab" aria-controls="panel-meta" aria-selected="false" tabindex="-1">Meta</button>
+          <div class="tab-strip" id="detail-tabs" role="tablist" aria-label="작업 상세">
+            <button id="tab-timeline" type="button" role="tab" aria-controls="panel-timeline" aria-selected="true">진행 기록</button>
+            <button id="tab-result" type="button" role="tab" aria-controls="panel-result" aria-selected="false" tabindex="-1">결과</button>
+            <button id="tab-meta" type="button" role="tab" aria-controls="panel-meta" aria-selected="false" tabindex="-1">메타데이터</button>
           </div>
           <div id="panel-timeline" class="tab-panel" tabindex="0" role="tabpanel" aria-labelledby="tab-timeline"></div>
           <div id="panel-result" class="tab-panel" tabindex="0" role="tabpanel" aria-labelledby="tab-result" hidden>
-            <button id="copy" type="button" disabled>Copy result</button><pre id="result"></pre>
+            <button id="copy" type="button" disabled>결과 복사</button><pre id="result"></pre>
           </div>
           <div id="panel-meta" class="tab-panel" tabindex="0" role="tabpanel" aria-labelledby="tab-meta" hidden><pre id="meta"></pre></div>
         </div>
@@ -256,50 +353,69 @@
     </div>
     <section id="settings-view" aria-labelledby="settings-title" hidden>
       <div class="settings-heading">
-        <div><h2 id="settings-title">Settings</h2><div id="config-path">config.json</div></div>
+        <div><h2 id="settings-title">설정</h2><div id="config-path">config.json</div></div>
         <div class="settings-actions">
-          <span id="settings-dirty" class="warning" role="status" hidden>Unsaved changes</span>
-          <button id="save-settings" class="primary-action" type="button" disabled>Save Settings</button>
-          <button id="reload-settings" type="button">Reload</button>
-          <button id="reset-settings" type="button">Reset to Defaults</button>
+          <span id="settings-dirty" class="warning" role="status" hidden>저장되지 않은 변경 사항</span>
+          <button id="save-settings" class="primary-action" type="button" disabled>설정 저장</button>
+          <button id="reload-settings" type="button">다시 불러오기</button>
+          <button id="reset-settings" type="button">기본값으로 초기화</button>
         </div>
       </div>
       <p id="settings-feedback" role="status"></p>
-      <section class="pane settings-pane" aria-label="Configuration editor">
-        <nav class="settings-nav" aria-label="Settings sections">
-          <button type="button" data-section="general" aria-pressed="true">General &amp; Watchdog</button>
-          <button type="button" data-section="roles" aria-pressed="false">Roles</button>
-          <button type="button" data-section="agents" aria-pressed="false">Agents &amp; Accounts</button>
-          <button type="button" data-section="adapters" aria-pressed="false">Custom Adapters</button>
-          <button type="button" data-section="raw" aria-pressed="false">Raw JSON</button>
-        </nav>
-        <fieldset id="settings-editor" aria-label="Settings fields"></fieldset>
+      <section class="pane settings-pane" aria-label="설정 편집기">
+        <div class="settings-nav tab-strip" role="tablist" aria-label="설정 탭">
+          <button id="settings-tab-agents" type="button" role="tab" data-section="agents" aria-controls="settings-panel" aria-selected="true">에이전트 및 계정</button>
+          <button id="settings-tab-roles" type="button" role="tab" data-section="roles" aria-controls="settings-panel" aria-selected="false" tabindex="-1">역할</button>
+          <button id="settings-tab-general" type="button" role="tab" data-section="general" aria-controls="settings-panel" aria-selected="false" tabindex="-1">일반 및 상태 감시</button>
+          <button id="settings-tab-raw" type="button" role="tab" data-section="raw" aria-controls="settings-panel" aria-selected="false" tabindex="-1">JSON 원본</button>
+        </div>
+        <div id="settings-panel" role="tabpanel" aria-labelledby="settings-tab-agents">
+          <fieldset id="settings-editor" aria-label="설정 항목"></fieldset>
+        </div>
       </section>
     </section>
   </main>
   <dialog id="reset-dialog" aria-labelledby="reset-title">
     <form method="dialog">
-      <h2 id="reset-title">Reset to Defaults</h2>
-      <p>This replaces the saved settings and discards any unsaved changes.</p>
-      <label><input id="reset-import-codex" type="checkbox" checked> Import existing Codex accounts</label>
-      <div class="settings-actions"><button value="cancel" autofocus>Cancel</button><button value="reset">Reset Settings</button></div>
+      <h2 id="reset-title">기본값으로 초기화</h2>
+      <p>저장된 설정을 기본값으로 되돌리며, 저장하지 않은 변경 사항은 사라집니다.</p>
+      <div class="settings-actions"><button value="cancel" autofocus>취소</button><button value="reset">설정 초기화</button></div>
     </form>
   </dialog>
   <dialog id="quota-dialog" aria-labelledby="quota-title">
-    <div class="pane-heading"><h2 id="quota-title">Account quota</h2><form method="dialog"><button>Close</button></form></div>
+    <div class="pane-heading"><h2 id="quota-title">계정 쿼터</h2><form method="dialog"><button>닫기</button></form></div>
     <div id="quota-content"></div>
   </dialog>
   <script>
     const STATUS = __TASK_STATUSES__;
     const EVENTS = __EVENT_TYPES__;
     const $ = id => document.getElementById(id);
-    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    const detailTabs = Array.from($('detail-tabs').querySelectorAll('[role="tab"]'));
+    const statusLabels = {
+      [STATUS.STARTING]: '시작 중', [STATUS.RUNNING]: '실행 중', [STATUS.COMPLETED]: '완료',
+      [STATUS.FAILED]: '실패', [STATUS.CANCELLED]: '취소됨', [STATUS.LOST]: '연결 끊김'
+    };
+    const eventLabels = {
+      [EVENTS.TASK_STARTED]: '작업 시작', [EVENTS.TASK_RESUMED]: '작업 재개', [EVENTS.AGENT_SELECTED]: '에이전트 선택',
+      [EVENTS.SESSION_BOUND]: '세션 연결', [EVENTS.PROGRESS_REPORT]: '진행 보고', [EVENTS.ACTIVITY]: '활동',
+      [EVENTS.TOOL_START]: '도구 실행 시작', [EVENTS.TOOL_END]: '도구 실행 종료', [EVENTS.WARNING]: '경고',
+      [EVENTS.TASK_COMPLETED]: '작업 완료', [EVENTS.TASK_FAILED]: '작업 실패', [EVENTS.TASK_CANCELLED]: '작업 취소'
+    };
+    const routingLabels = { quota: '쿼터 기준', round_robin: '번갈아 배정', sequential: '순차' };
+    const choiceLabels = {
+      none: '없음', minimal: '최소', low: '낮음', medium: '보통', high: '높음', xhigh: '매우 높음', max: '최대',
+      'read-only': '읽기 전용', 'workspace-write': '작업 공간 쓰기', danger: '전체 접근',
+      'code-change': '코드 변경', investigate: '조사', 'test-run': '테스트 실행', review: '검토', 'architect-plan': '설계·계획'
+    };
+    const choiceLabel = value => Object.hasOwn(choiceLabels, value) ? choiceLabels[value] : value;
+    const labeledChoices = values => values.map(value => [value, choiceLabel(value)]);
     const tasks = new Map();
     const running = task => [STATUS.STARTING, STATUS.RUNNING].includes(task?.status);
     const failed = task => [STATUS.FAILED, STATUS.LOST].includes(task?.status);
     const warned = task => Boolean(task?.warningCount || task?.lastWarning);
     const idOf = task => task.taskId ?? task.id;
-    const dateFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const dateFormat = new Intl.DateTimeFormat('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const stampFormat = new Intl.DateTimeFormat('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
     let selected;
     let detail;
     let detailRequest;
@@ -317,9 +433,20 @@
     }
 
     async function api(path, options) {
-      const response = await fetch(path, options);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+      let response;
+      try { response = await fetch(path, options); }
+      catch (error) {
+        if (error.name === 'AbortError') throw error;
+        throw new Error('대시보드 서버에 연결할 수 없습니다.');
+      }
+      const data = await response.json().catch(error => {
+        if (error.name === 'AbortError') throw error;
+        throw new Error(`서버 응답을 읽을 수 없습니다 (HTTP ${response.status}).`);
+      });
+      if (!response.ok) {
+        const details = data?.error ? ` ${data.error}` : '';
+        throw new Error(`요청에 실패했습니다 (HTTP ${response.status}).${details}`);
+      }
       return data;
     }
 
@@ -328,9 +455,14 @@
       if (!Number.isFinite(start)) return '—';
       const end = Date.parse(task.completedAt) || (running(task) ? Date.now() : Date.parse(task.updatedAt)) || Date.now();
       const seconds = Math.max(0, Math.floor((end - start) / 1000));
-      if (seconds < 60) return `${seconds}s`;
-      if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-      return `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
+      if (seconds < 60) return `${seconds}초`;
+      if (seconds < 3600) return `${Math.floor(seconds / 60)}분 ${seconds % 60}초`;
+      return `${Math.floor(seconds / 3600)}시간 ${Math.floor(seconds / 60) % 60}분`;
+    }
+
+    function stamp(value) {
+      const date = new Date(value);
+      return value && Number.isFinite(+date) ? stampFormat.format(date) : '';
     }
 
     function progressFor(task) {
@@ -350,7 +482,7 @@
       const kind = running(task) ? 'running' : failed(task) ? 'failed' : task.status === STATUS.COMPLETED ? 'completed' : '';
       const name = node('strong', id);
       name.title = id;
-      heading.append(name, node('span', task.status, `badge ${kind}`));
+      heading.append(name, node('span', statusLabels[task.status] ?? task.status, `badge ${kind}`));
       card.append(heading);
       const chips = node('div', undefined, 'chips');
       for (const value of [task.agent, task.role, task.account].filter(Boolean)) chips.append(node('span', value, 'chip'));
@@ -370,45 +502,152 @@
       const time = node('span', elapsed(task));
       time.dataset.elapsed = id;
       foot.append(time);
+      const startedText = stamp(task.startedAt ?? task.runs?.at(-1)?.startedAt ?? task.createdAt);
+      const endedText = running(task) ? '' : stamp(task.completedAt);
+      if (startedText) {
+        const span = node('span', endedText ? `${startedText} → ${endedText}` : `시작 ${startedText}`, 'task-times');
+        span.title = endedText ? `시작 ${startedText} / 종료 ${endedText}` : `시작 ${startedText}`;
+        foot.append(span);
+      }
       if (warned(task)) foot.append(node('span', `⚠ ${task.warningCount || 1}`, 'warning'));
       card.append(foot);
       card.addEventListener('click', () => selectTask(id));
       return card;
     }
 
+    function refreshFilterOptions(key, label, scoped, available = new Map()) {
+      const select = $(key);
+      const selectedValue = select.value;
+      for (const task of scoped) {
+        const value = task[key];
+        if (value && !available.has(value)) available.set(value, value);
+      }
+      if (selectedValue && !available.has(selectedValue)) available.set(selectedValue, selectedValue);
+      select.replaceChildren(new Option(label, ''), ...Array.from(available)
+        .sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => new Option(name, id)));
+      select.value = selectedValue;
+      return selectedValue;
+    }
+
     function renderList() {
       const all = Array.from(tasks.values());
-      $('count-running').textContent = all.filter(running).length;
-      $('count-completed').textContent = all.filter(task => task.status === STATUS.COMPLETED).length;
-      $('count-failed').textContent = all.filter(failed).length;
-      $('count-warning').textContent = all.filter(warned).length;
-      const agentFilter = $('agent').value;
+      const range = $('range').value;
+      const cutoff = new Date().setHours(0, 0, 0, 0) - (Number(range) - 1) * 86_400_000;
+      const scoped = range === 'all' ? all : all.filter(task =>
+        running(task) || Date.parse(task.updatedAt ?? task.createdAt ?? '') >= cutoff);
+      $('count-running').textContent = scoped.filter(running).length;
+      $('count-completed').textContent = scoped.filter(task => task.status === STATUS.COMPLETED).length;
+      $('count-failed').textContent = scoped.filter(failed).length;
+      $('count-warning').textContent = scoped.filter(warned).length;
       const available = new Map(agents.map(agent => typeof agent === 'string' ? [agent, agent] : [agent.id, agent.displayName || agent.id]));
-      for (const task of all) if (task.agent && !available.has(task.agent)) available.set(task.agent, task.agent);
-      if (agentFilter && !available.has(agentFilter)) available.set(agentFilter, agentFilter);
-      $('agent').replaceChildren(new Option('All agents', ''), ...Array.from(available)
-        .sort((a, b) => a[1].localeCompare(b[1])).map(([id, name]) => new Option(name, id)));
-      $('agent').value = agentFilter;
+      const agentFilter = refreshFilterOptions('agent', '모든 에이전트', scoped, available);
+      const accountFilter = refreshFilterOptions('account', '모든 계정', scoped);
+      const roleFilter = refreshFilterOptions('role', '모든 역할', scoped);
       const statusFilter = $('status').value;
-      const visible = all.filter(task => (!agentFilter || task.agent === agentFilter) && (!statusFilter || task.status === statusFilter))
+      const search = $('search').value.trim().toLowerCase();
+      const visible = scoped.filter(task => (!agentFilter || task.agent === agentFilter)
+        && (!statusFilter || task.status === statusFilter)
+        && (!accountFilter || task.account === accountFilter)
+        && (!roleFilter || task.role === roleFilter)
+        && (!search || [idOf(task), task.agent, task.account, task.role].some(value =>
+          typeof value === 'string' && value.toLowerCase().includes(search))))
         .sort((a, b) => Number(running(b)) - Number(running(a)) ||
           (b.updatedAt ?? b.createdAt ?? '').localeCompare(a.updatedAt ?? a.createdAt ?? ''));
-      $('list-count').textContent = loaded ? `${visible.length} / ${all.length}` : '';
+      const totalLabel = scoped.length === all.length ? '' : ` (전체 ${all.length})`;
+      $('list-count').textContent = loaded ? `${visible.length} / ${scoped.length}${totalLabel}` : '';
       const list = $('task-list');
       const focus = list.contains(document.activeElement) ? document.activeElement.dataset.taskId : undefined;
       list.replaceChildren(...(visible.length ? visible.map(taskCard) : [
-        node('p', loaded ? (all.length ? 'No tasks match these filters.' : 'No tasks yet.') : 'Loading tasks…', 'empty')
+        node('p', loaded ? (all.length ? '조건에 맞는 작업이 없습니다.' : '아직 작업이 없습니다.') : '작업 불러오는 중…', 'empty')
       ]));
       if (focus) Array.from(list.children).find(card => card.dataset.taskId === focus)?.focus();
     }
 
+    const MAX_INLINE_TASK_LINKS = 2;
+
+    function createTaskLink(label, href, onSelect) {
+      const anchor = node('a', label);
+      anchor.href = href;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener';
+      // Open in a separate popup window; plain clicks only, so middle/ctrl-click still open a tab.
+      anchor.addEventListener('click', event => {
+        onSelect?.();
+        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (!window.open(href, '_blank', 'popup=yes,noopener,width=900,height=720')) window.open(href, '_blank', 'noopener');
+      });
+      return anchor;
+    }
+
+    function renderTaskLinks(links, task) {
+      if (!task) {
+        links.replaceChildren();
+        delete links.dataset.signature;
+        return;
+      }
+      const taskId = idOf(task);
+      const taskRuns = Array.isArray(task.runs) && task.runs.length ? task.runs : [{ run: 1, resultDoc: task.resultDoc }];
+      const encodedId = encodeURIComponent(taskId);
+      const groups = taskRuns.map(entry => {
+        const items = [{ label: '프롬프트', href: `/api/tasks/${encodedId}/prompt/${entry.run}` }];
+        if (entry.resultDoc) items.push({ label: '결과 문서', href: `/api/tasks/${encodedId}/doc/${entry.run}` });
+        return { run: entry.run, items };
+      });
+      const totalLinks = groups.reduce((sum, group) => sum + group.items.length, 0);
+      const signature = JSON.stringify([taskId, groups]);
+      // Skip rebuilding unchanged links so live SSE updates do not collapse an open dropdown.
+      if (links.dataset.signature === signature) return;
+      links.dataset.signature = signature;
+
+      if (totalLinks <= MAX_INLINE_TASK_LINKS) {
+        const inlineNodes = [];
+        for (const group of groups) {
+          const suffix = groups.length > 1 ? ` #${group.run}` : '';
+          for (const item of group.items) inlineNodes.push(createTaskLink(`${item.label}${suffix}`, item.href));
+        }
+        links.replaceChildren(...inlineNodes);
+        return;
+      }
+
+      const menu = node('details', undefined, 'doc-menu');
+      const trigger = node('summary', `문서 (${totalLinks})`, 'doc-menu-trigger');
+      trigger.setAttribute('aria-label', `프롬프트 및 결과 문서 선택 (${totalLinks}개)`);
+      const list = node('div', undefined, 'doc-menu-list');
+      const closeMenu = () => { menu.open = false; };
+      for (const group of [...groups].reverse()) {
+        const section = node('div', undefined, 'doc-menu-group');
+        section.append(node('div', `실행 #${group.run}`, 'doc-menu-label'));
+        for (const item of group.items) {
+          section.append(createTaskLink(item.label, item.href, closeMenu));
+        }
+        list.append(section);
+      }
+      menu.append(trigger, list);
+      links.replaceChildren(menu);
+    }
+
+    document.addEventListener('click', event => {
+      for (const menu of document.querySelectorAll('.doc-menu[open]')) {
+        if (!menu.contains(event.target)) menu.open = false;
+      }
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      for (const menu of document.querySelectorAll('.doc-menu[open]')) {
+        menu.open = false;
+        menu.querySelector('summary')?.focus();
+      }
+    });
+
     function renderDetail() {
       const task = tasks.get(selected) ?? detail?.task;
-      $('detail-title').textContent = task ? idOf(task) : 'Task details';
+      $('detail-title').textContent = task ? idOf(task) : '작업 상세';
       $('no-selection').hidden = Boolean(task);
       $('detail').hidden = !task;
       $('cancel').hidden = !running(task);
       $('cancel').disabled = cancelling === selected;
+      renderTaskLinks($('task-links'), task);
       if (!task) return;
       const events = detail?.events ?? [];
       const panel = $('panel-timeline');
@@ -419,18 +658,20 @@
         const date = new Date(event.timestamp);
         const time = node('time', Number.isFinite(+date) ? dateFormat.format(date) : '—');
         if (Number.isFinite(+date)) time.dateTime = date.toISOString();
-        const message = event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? event.tool ?? '';
-        item.append(time, node('span', event.type, 'event-type'), node('span', message, 'event-message'));
+        const route = event.roleSelection;
+        const message = route ? [route.agent, route.account, routingLabels[route.reason] ?? route.reason].filter(Boolean).join(' / ')
+          : event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? event.toolCallId ?? '';
+        item.append(time, node('span', eventLabels[event.type] ?? event.type, 'event-type'), node('span', message, 'event-message'));
         list.append(item);
       }
-      panel.replaceChildren(events.length ? list : node('p', detail ? 'No events yet.' : 'Loading timeline…', 'empty'));
+      panel.replaceChildren(events.length ? list : node('p', detail ? '아직 진행 기록이 없습니다.' : '진행 기록 불러오는 중…', 'empty'));
       if (stickToEnd) panel.scrollTop = panel.scrollHeight;
-      const result = detail?.result?.structuredOutput ?? detail?.result?.rawOutput;
+      const result = detail?.result?.rawOutput;
       let text = result == null ? '' : typeof result === 'string' ? result : JSON.stringify(result, null, 2);
       if (typeof result === 'string' && /^[\s]*[{\[]/.test(result)) {
         try { text = JSON.stringify(JSON.parse(result), null, 2); } catch {}
       }
-      $('result').textContent = text || 'No result yet.';
+      $('result').textContent = text || '아직 결과가 없습니다.';
       $('copy').disabled = result == null;
       $('meta').textContent = JSON.stringify(task, null, 2);
     }
@@ -468,16 +709,20 @@
       void loadDetail();
     }
 
-    for (const [name, value] of Object.entries(STATUS)) {
-      $('status').append(new Option(name[0] + name.slice(1).toLowerCase(), value));
+    for (const value of Object.values(STATUS)) {
+      $('status').append(new Option(statusLabels[value], value));
     }
     $('agent').addEventListener('change', renderList);
     $('status').addEventListener('change', renderList);
+    $('range').addEventListener('change', renderList);
+    $('account').addEventListener('change', renderList);
+    $('role').addEventListener('change', renderList);
+    $('search').addEventListener('input', renderList);
 
     const source = new EventSource('/api/events');
     function connection(live) {
       $('connection').dataset.live = live;
-      $('connection').textContent = live ? 'Live' : 'Reconnecting';
+      $('connection').textContent = live ? '실시간 연결' : '다시 연결 중';
     }
     source.onerror = () => connection(false);
     source.addEventListener('snapshot', event => {
@@ -510,43 +755,45 @@
       }
     }, 1000);
 
-    function activateTab(target) {
-      for (const tab of tabs) {
+    function activateDetailTab(target) {
+      for (const tab of detailTabs) {
         const active = tab === target;
         tab.tabIndex = active ? 0 : -1;
         tab.setAttribute('aria-selected', active);
         $(tab.getAttribute('aria-controls')).hidden = !active;
       }
     }
-    for (const tab of tabs) {
-      tab.addEventListener('click', () => activateTab(tab));
-      tab.addEventListener('keydown', event => {
-        const index = tabs.indexOf(tab);
-        const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
-          ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
-        if (!Number.isInteger(next)) return;
-        event.preventDefault();
-        activateTab(tabs[next]);
-        tabs[next].focus();
-      });
+    function bindTabs(tabs, activate) {
+      for (const [index, tab] of tabs.entries()) {
+        tab.addEventListener('click', () => activate(tab));
+        tab.addEventListener('keydown', event => {
+          const next = { ArrowLeft: (index + tabs.length - 1) % tabs.length,
+            ArrowRight: (index + 1) % tabs.length, Home: 0, End: tabs.length - 1 }[event.key];
+          if (!Number.isInteger(next)) return;
+          event.preventDefault();
+          const target = tabs[next];
+          if (!target.disabled && activate(target) !== false) target.focus();
+        });
+      }
     }
+    bindTabs(detailTabs, activateDetailTab);
     $('copy').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText($('result').textContent);
-        $('feedback').textContent = 'Result copied.';
+        $('feedback').textContent = '결과를 복사했습니다.';
       } catch {
-        $('feedback').textContent = 'Clipboard unavailable. Select the result to copy it.';
+        $('feedback').textContent = '클립보드를 사용할 수 없습니다. 결과를 직접 선택해 복사해 주세요.';
       }
     });
     $('cancel').addEventListener('click', async () => {
       const id = selected;
-      if (cancelling || !id || !confirm(`Cancel task ${id}?`)) return;
+      if (cancelling || !id || !confirm(`작업 ${id}을(를) 취소하시겠습니까?`)) return;
       cancelling = id;
       renderDetail();
       try {
         const data = await api(`/api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
         if (data.task) tasks.set(id, data.task);
-        if (selected === id) $('feedback').textContent = data.cancelled ? 'Cancellation requested.' : 'Task is no longer running.';
+        if (selected === id) $('feedback').textContent = data.cancelled ? '취소를 요청했습니다.' : '이미 실행이 끝난 작업입니다.';
         renderList();
       } catch (error) {
         if (selected === id) $('feedback').textContent = error.message;
@@ -559,7 +806,7 @@
 
     function applyTheme() {
       document.documentElement.dataset.theme = theme;
-      $('theme').textContent = theme === 'dark' ? 'Light mode' : 'Dark mode';
+      $('theme').textContent = theme === 'dark' ? '밝은 테마' : '어두운 테마';
     }
     try { if (localStorage.getItem('aic-theme') === 'light') theme = 'light'; } catch {}
     applyTheme();
@@ -575,32 +822,34 @@
       const summaries = Array.isArray(payload) ? payload : Object.entries(payload ?? {}).map(([agentId, value]) => ({ agentId, ...value }));
       for (const summary of summaries.filter(Boolean)) {
         const section = node('section', undefined, 'quota');
-        section.append(node('h3', summary.agentId ?? summary.agent ?? 'Quota'));
+        section.append(node('h3', summary.agentId ?? summary.agent ?? '쿼터'));
         const accounts = summary.accounts ?? summary.usage ?? (summary.account ? [summary] : []);
         const rows = Array.isArray(accounts) ? accounts : Object.entries(accounts).map(([account, value]) => ({ account, ...value }));
         for (const account of rows) {
           const list = node('dl');
-          list.append(node('dt', account.account ?? account.alias ?? 'Account'),
-            node('dd', account.source === 'unlimited' ? 'Unlimited' : ''));
+          const alias = account.account ?? account.alias ?? '계정';
+          const label = account.identity && account.identity !== alias ? `${alias} (${account.identity})` : alias;
+          list.append(node('dt', label),
+            node('dd', account.source === 'unlimited' ? '무제한' : ''));
           for (const usage of account.groups?.length ? account.groups : [account]) {
             if (usage.name) list.append(node('dt', usage.name), node('dd', ''));
             list.append(
-              node('dt', '5-hour remaining'), node('dd', usage.fiveHourRemaining == null ? '—' : `${usage.fiveHourRemaining}%`),
-              node('dt', 'Weekly remaining'), node('dd', usage.weeklyRemaining == null ? '—' : `${usage.weeklyRemaining}%`));
+              node('dt', '5시간 쿼터 잔여량'), node('dd', usage.fiveHourRemaining == null ? '—' : `${usage.fiveHourRemaining}%`),
+              node('dt', '주간 쿼터 잔여량'), node('dd', usage.weeklyRemaining == null ? '—' : `${usage.weeklyRemaining}%`));
           }
           section.append(list);
         }
         const warning = summary.warnings?.[0];
         if (warning?.reason) section.append(node('p', warning.reason, 'badge'));
-        if (!rows.length) section.append(node('p', 'No account quota available.', 'badge'));
+        if (!rows.length) section.append(node('p', '확인할 수 있는 계정 쿼터가 없습니다.', 'badge'));
         content.append(section);
       }
-      if (!content.childElementCount) content.append(node('p', 'No account quota available.', 'empty'));
+      if (!content.childElementCount) content.append(node('p', '확인할 수 있는 계정 쿼터가 없습니다.', 'empty'));
     }
     let quotaRequest = 0;
     async function refreshQuota() {
       const request = ++quotaRequest;
-      $('quota-content').replaceChildren(node('p', 'Loading quota…', 'empty'));
+      $('quota-content').replaceChildren(node('p', '쿼터 불러오는 중…', 'empty'));
       try {
         const { quotas } = await api('/api/quota');
         if (request === quotaRequest) showQuota(quotas);
@@ -618,15 +867,18 @@
     let settingsMeta;
     let settingsDraft;
     let settingsBaseline;
-    let section = 'general';
+    let section = 'agents';
     let selectedAgent;
-    let selectedAdapter;
+    const testedConnections = new Map();
+    const connectionChecks = new Set();
     let agentRequest = 0;
     let modelsCatalog;
     let modelsRequest = 0;
     let modelsRefreshing = false;
     let settingsBusy = false;
     let rawEdited = false;
+    let pendingEditorCommit = null;
+    let hasPendingEditorChanges = () => false;
 
     const ownValue = (map, key) => map && Object.hasOwn(map, key) ? map[key] : undefined;
     function setEntry(map, key, value) {
@@ -645,7 +897,8 @@
 
     function updateSettingsActions() {
       const invalid = Boolean(editor.querySelector(':invalid'));
-      const dirty = settingsDraft && (rawEdited || invalid || JSON.stringify(settingsDraft) !== settingsBaseline);
+      const dirty = settingsDraft && (rawEdited || invalid || hasPendingEditorChanges()
+        || JSON.stringify(settingsDraft) !== settingsBaseline);
       $('settings-dirty').hidden = !dirty;
       $('save-settings').disabled = !settingsDraft || settingsBusy || (!dirty && settingsMeta.exists);
       $('reload-settings').disabled = settingsBusy;
@@ -681,6 +934,7 @@
     function receiveSettings(meta) {
       settingsMeta = meta;
       settingsDraft = structuredClone(meta.config);
+      normalizeRoleSlots(settingsDraft);
       settingsBaseline = JSON.stringify(settingsDraft);
       rawEdited = false;
       $('config-path').textContent = meta.configPath;
@@ -689,9 +943,9 @@
 
     function loadSettings() {
       return settingsOperation(async () => {
-        settingsMessage('Loading settings…');
+        settingsMessage('설정 불러오는 중…');
         receiveSettings(await api('/api/config'));
-        settingsMessage('Settings loaded.');
+        settingsMessage('설정을 불러왔습니다.');
         if (!modelsCatalog) void loadModelsCatalog();
       });
     }
@@ -751,31 +1005,34 @@
 
     function canLeaveEditor() {
       const invalid = editor.querySelector(':invalid');
-      if (invalid) invalid.reportValidity();
-      return !invalid;
+      if (invalid) {
+        invalid.reportValidity();
+        return false;
+      }
+      pendingEditorCommit?.();
+      return true;
     }
 
     const nullable = value => value === '' ? null : value;
-    const inherited = choices => [['', 'Use default'], ...choices];
+    const inherited = choices => [['', '기본값 사용'], ...choices];
     const CUSTOM_CHOICE = '__custom__';
     const AGENT_DEFAULT_CHOICE = '__agent_default__';
 
-    function setSelectChoices(select, entries, currentValue) {
+    function setSelectChoices(select, entries, currentValue, unavailable = false) {
       const choices = entries.map(choice => typeof choice === 'string' ? [choice, choice] : choice);
-      if (currentValue != null && currentValue !== '' && !choices.some(([key]) => key === currentValue)) {
-        choices.push([currentValue, currentValue]);
-      }
       select.replaceChildren(...choices.map(([key, text]) => new Option(text, key)));
+      if (currentValue && !choices.some(([key]) => key === currentValue)) {
+        const option = new Option(unavailable ? `${currentValue} (사용 불가)` : currentValue, currentValue);
+        option.disabled = unavailable;
+        select.add(option);
+      }
       select.value = currentValue ?? '';
     }
 
     function modelHintText(agentId) {
-      if (modelsRefreshing) return 'Refreshing model catalog…';
-      if (!modelsCatalog) return 'Loading cached model list…';
-      const entry = modelsCatalog.agents?.[agentId];
-      const count = entry?.models?.length ?? 0;
-      const where = modelsCatalog.path ? ` (${modelsCatalog.path})` : '';
-      return count ? `${count} model(s) cached${where}` : `No models discovered for ${agentId}${where}`;
+      if (modelsRefreshing) return '모델 목록 갱신 중…';
+      if (!modelsCatalog) return '저장된 모델 목록 불러오는 중…';
+      return modelsCatalog.agents?.[agentId]?.models?.length ? '' : `${agentId}에서 찾은 모델이 없습니다.`;
     }
 
     function updateModelFields() {
@@ -805,7 +1062,11 @@
           body: JSON.stringify(agentId ? { agent: agentId } : {})
         });
         modelsCatalog = data;
-        settingsMessage(agentId ? `Models refreshed for ${agentId}.` : 'Models refreshed.');
+        const failures = Object.entries(data?.agents ?? {})
+          .filter(([id, entry]) => entry?.error && (!agentId || id === agentId))
+          .map(([id, entry]) => `${id}: ${entry.error}`);
+        if (failures.length) settingsMessage(`모델 목록 갱신 실패 — ${failures.join(' / ')}`, true);
+        else settingsMessage(agentId ? `${agentId}의 모델 목록을 갱신했습니다.` : '모델 목록을 갱신했습니다.');
       } catch (error) {
         settingsMessage(error.message, true);
       } finally {
@@ -815,7 +1076,7 @@
     }
 
     function modelField(parent, label, currentValue, getAgentId, onChange, options = {}) {
-      const leadingChoices = options.leadingChoices ?? [['', 'Use default']];
+      const leadingChoices = options.leadingChoices ?? [['', '기본값 사용']];
       const leadingKeys = new Set(leadingChoices.map(([key]) => key));
       const emitValue = value => onChange(options.rawValue ? value : nullable(value));
       const group = node('div', undefined, options.compact ? undefined : 'setting-field');
@@ -824,14 +1085,14 @@
       const select = node('select');
       select.setAttribute('aria-label', label);
       select.dataset.modelField = 'true';
-      const refreshButton = action('Refresh', () => { void refreshModelsCatalog(getAgentId()); });
+      const refreshButton = action('갱신', () => { void refreshModelsCatalog(getAgentId()); });
       refreshButton.dataset.modelRefresh = 'true';
-      refreshButton.title = 'Refresh and save model catalog (models.json)';
+      refreshButton.title = '모델 목록을 갱신하고 models.json에 저장';
       row.append(select, refreshButton);
       const customInput = node('input', undefined, 'setting-custom-input');
       customInput.type = 'text';
-      customInput.placeholder = 'Enter custom model ID';
-      customInput.setAttribute('aria-label', `${label} custom value`);
+      customInput.placeholder = '모델 ID 직접 입력';
+      customInput.setAttribute('aria-label', `${label} 직접 입력`);
       customInput.hidden = true;
       const hint = options.compact ? null : node('small');
       group.append(row, customInput);
@@ -847,16 +1108,16 @@
           typeof model === 'string' ? [model, model] : [model.id, model.name || model.id]
         );
         const choices = [...leadingChoices, ...models];
-        if (!customMode && activeValue && !choices.some(([key]) => key === activeValue)) {
-          choices.push([activeValue, activeValue]);
-        }
-        choices.push([CUSTOM_CHOICE, 'Custom…']);
+        choices.push([CUSTOM_CHOICE, '직접 입력…']);
         select.replaceChildren(...choices.map(([key, text]) => new Option(text, key)));
         select.value = customMode ? CUSTOM_CHOICE : activeValue;
         customInput.hidden = !customMode;
         refreshButton.disabled = modelsRefreshing || settingsBusy;
-        refreshButton.textContent = modelsRefreshing ? 'Refreshing…' : 'Refresh';
-        if (hint) hint.textContent = modelHintText(agentId);
+        refreshButton.textContent = modelsRefreshing ? '갱신 중…' : '갱신';
+        if (hint) {
+          hint.textContent = modelHintText(agentId);
+          hint.hidden = !hint.textContent;
+        }
       }
 
       select._syncModels = sync;
@@ -883,71 +1144,23 @@
       return select;
     }
 
-    function schemaField(parent, currentValue, onChange, options = {}) {
-      const presets = settingsMeta.options.schemaPresets;
-      const leadingChoices = options.leadingChoices ?? [['', 'None']];
-      const leadingKeys = new Set(leadingChoices.map(([key]) => key));
-      const isCustom = Boolean(currentValue) && !leadingKeys.has(currentValue) && !presets.includes(currentValue);
-      const group = node('div', undefined, options.compact ? 'cell-field' : 'setting-field');
-      group.append(node('span', 'Schema'));
-      const select = node('select');
-      select.setAttribute('aria-label', 'Schema');
-      for (const [key, text] of [...leadingChoices, ...presets.map(value => [value, value]), [CUSTOM_CHOICE, 'Custom path…']]) {
-        select.add(new Option(text, key));
-      }
-      const customInput = node('input', undefined, 'setting-custom-input');
-      customInput.type = 'text';
-      customInput.placeholder = 'path/to/schema.json';
-      customInput.setAttribute('aria-label', 'Schema custom path');
-      customInput.value = isCustom ? currentValue : '';
-      customInput.hidden = !isCustom;
-      select.value = isCustom ? CUSTOM_CHOICE : (currentValue ?? '');
-      group.append(select, customInput);
-      if (!options.compact) group.append(node('small', 'Choose a preset or enter a JSON Schema path.'));
-      parent.append(group);
-
-      const emitValue = value => onChange(options.rawValue ? value : nullable(value));
-      select.addEventListener('input', () => {
-        if (select.value === CUSTOM_CHOICE) {
-          customInput.hidden = false;
-          emitValue(customInput.value.trim());
-          customInput.focus();
-        } else {
-          customInput.hidden = true;
-          emitValue(select.value);
-        }
-        updateSettingsActions();
-      });
-      customInput.addEventListener('input', () => {
-        emitValue(customInput.value.trim());
-        updateSettingsActions();
-      });
-      return select;
-    }
-
     function generalSettings() {
-      const grid = node('div', undefined, 'settings-grid');
-      const { defaults, options } = settingsMeta;
-      const defaultAgent = field(grid, 'Default agent', settingsDraft.defaultAgent ?? defaults.defaultAgent,
-        value => { settingsDraft.defaultAgent = value; }, { choices: agentEntries(), required: true });
-      defaultAgent.id = 'settings-default-agent';
-      field(grid, 'Default sandbox', settingsDraft.defaultSandbox ?? defaults.defaultSandbox,
-        value => { settingsDraft.defaultSandbox = value; }, { choices: options.sandboxModes });
+      const { defaults } = settingsMeta;
       const watchdog = node('div', undefined, 'settings-grid');
       for (const [label, key] of [
-        ['Inactivity', 'inactivityMs'], ['Initial report', 'initialReportMs'], ['No report', 'noReportMs'],
-        ['Repeat warning', 'repeatMs'], ['Exit grace', 'exitGraceMs'], ['Silence timeout', 'silenceTimeoutMs']
+        ['활동 없음', 'inactivityMs'], ['첫 보고 대기', 'initialReportMs'], ['후속 보고 대기', 'noReportMs'],
+        ['경고 반복 간격', 'repeatMs'], ['종료 유예 시간', 'exitGraceMs'], ['무응답 제한 시간', 'silenceTimeoutMs']
       ]) {
-        field(watchdog, label + ' (ms)', settingsDraft.watchdog?.[key] ?? defaults.watchdog[key], value => {
+        field(watchdog, label + ' (밀리초)', settingsDraft.watchdog?.[key] ?? defaults.watchdog[key], value => {
           (settingsDraft.watchdog ??= {})[key] = Number(value);
         }, {
           type: 'number', max: Number.MAX_SAFE_INTEGER, required: true,
-          hint: value => value === '' ? '' : Number(value) < 60_000 ? `${Number(value) / 1000} sec`
-            : `${Math.floor(Number(value) / 60_000)} min ${Number(value) % 60_000 / 1000} sec`
+          hint: value => value === '' ? '' : Number(value) < 60_000 ? `${Number(value) / 1000}초`
+            : `${Math.floor(Number(value) / 60_000)}분 ${Number(value) % 60_000 / 1000}초`
         });
       }
-      editor.append(grid, node('div', undefined, 'settings-heading'), watchdog);
-      watchdog.previousElementSibling.append(node('h3', 'Watchdog'));
+      editor.append(node('div', undefined, 'settings-heading'), watchdog);
+      watchdog.previousElementSibling.append(node('h3', '상태 감시'));
       updateSettingsAgents();
     }
 
@@ -977,12 +1190,57 @@
       return select;
     }
 
-    function renameEntry(map, key, nextKey) {
-      if (!nextKey) throw new Error('Enter a name.');
-      if (key === nextKey) return;
-      if (Object.hasOwn(map, nextKey)) throw new Error('This name is already in use.');
-      setEntry(map, nextKey, map[key]);
-      delete map[key];
+    function validateUniqueInputs(items) {
+      const counts = new Map();
+      for (const { input } of items) {
+        const name = input.value.trim();
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      }
+      let valid = true;
+      for (const { input } of items) {
+        const name = input.value.trim();
+        const message = !name ? '이름을 입력해 주세요.'
+          : counts.get(name) > 1 ? '이미 사용 중인 이름입니다.' : '';
+        input.setCustomValidity(message);
+        if (message) valid = false;
+      }
+      return valid;
+    }
+
+    function commitKeyRenames(map, items, onRenamed) {
+      if (!validateUniqueInputs(items)) return false;
+      const renames = new Map();
+      for (const { key, input } of items) {
+        const nextKey = input.value.trim();
+        if (nextKey !== key) renames.set(key, nextKey);
+      }
+      if (!renames.size) return true;
+      const snapshot = new Map();
+      for (const key of renames.keys()) {
+        snapshot.set(key, map[key]);
+        delete map[key];
+      }
+      for (const [key, nextKey] of renames) setEntry(map, nextKey, snapshot.get(key));
+      for (const item of items) {
+        if (!renames.has(item.key)) continue;
+        item.key = renames.get(item.key);
+        item.onKeyUpdated?.(item.key);
+      }
+      onRenamed?.(renames);
+      return true;
+    }
+
+    function editorNameInput(label, key, items) {
+      const input = node('input');
+      input.setAttribute('aria-label', label);
+      input.value = key;
+      input.addEventListener('input', () => {
+        validateUniqueInputs(items);
+        updateSettingsActions();
+      });
+      const item = { key, input };
+      items.push(item);
+      return item;
     }
 
     function roleControl(tag, label, value, onInput, options = {}) {
@@ -1016,126 +1274,424 @@
       return control;
     }
 
+    function orderedRoleNames(roles) {
+      return [...new Set([...(settingsDraft.roleOrder ?? []), ...Object.keys(roles)])]
+        .filter(name => ownValue(roles, name) != null);
+    }
+
+    function moveButtons(label, index, count, move) {
+      const controls = node('div', undefined, 'role-move');
+      for (const [offset, symbol, direction] of [[-1, '↑', 'up'], [1, '↓', 'down']]) {
+        const button = action(symbol, event => { if (canLeaveEditor()) move(index, index + offset, event); });
+        const title = direction === 'up' ? '위로 이동' : '아래로 이동';
+        button.setAttribute('aria-label', `${label} ${title}`);
+        button.title = title;
+        button.dataset.moveDirection = direction;
+        button.disabled = index + offset < 0 || index + offset >= count;
+        controls.append(button);
+      }
+      return controls;
+    }
+
+    function renderRoleMove(event, findControls) {
+      const clicked = event.currentTarget;
+      const direction = clicked.dataset.moveDirection;
+      const previousTop = clicked.getBoundingClientRect().top;
+      const scrollLeft = clicked.closest('.table-scroll').scrollLeft;
+      renderSettings();
+      const table = editor.querySelector('.roles-table');
+      table.parentElement.scrollLeft = scrollLeft;
+      const controls = findControls(table);
+      const button = controls.querySelector(`[data-move-direction="${direction}"]`);
+      const target = button.disabled ? controls.querySelector('[data-move-direction]:enabled') : button;
+      const pointerClick = event.detail > 0;
+      target.focus({ preventScroll: pointerClick });
+      if (pointerClick) window.scrollBy({ top: button.getBoundingClientRect().top - previousTop, behavior: 'instant' });
+    }
+
+    function exchangeMainCandidate(role, candidate) {
+      [role.agent, candidate.agent] = [candidate.agent, role.agent?.trim() || ''];
+      for (const key of ['model', 'effort', 'sandbox', 'quotaCost5h']) {
+        const mainValue = role[key];
+        if (candidate[key] == null) delete role[key];
+        else role[key] = candidate[key];
+        if (mainValue == null) delete candidate[key];
+        else candidate[key] = mainValue;
+      }
+      delete role.account;
+      delete candidate.account;
+    }
+
+    function supportsMultiAccount(agentId) {
+      const caps = agentInfo().get(agentId)?.capabilities;
+      return caps ? caps.multiAccount === true : ['codex', 'claude', 'agy'].includes(agentId);
+    }
+
+    function canPinAccount(agentId, config = settingsDraft) {
+      return supportsMultiAccount(agentId) && agentAccountChoices(agentId, config).length > 2;
+    }
+
+    function agentAccountChoices(agentId, config = settingsDraft) {
+      const accounts = config?.agents?.[agentId]?.accounts ?? {};
+      const aliases = Object.keys(accounts).filter(alias => accounts[alias] !== null);
+      const isAgy = agentId === 'agy';
+      const defaultAccount = agentInfo().get(agentId)?.defaultAccount;
+      const normalizePath = value => String(value ?? '').trim().replace(/[\\/]+$/, '').toLowerCase();
+      const defaultHome = normalizePath(defaultAccount?.home);
+      const profileHome = alias => {
+        const entry = accounts[alias];
+        return typeof entry === 'string' ? entry : entry?.home;
+      };
+      const authModeFor = alias => accounts[alias]?.authMode ?? 'unified';
+      const defaultRegistered = isAgy
+        ? aliases.some(alias => authModeFor(alias) === 'unified')
+        : Boolean(defaultAccount?.home) && aliases.some(alias =>
+          normalizePath(profileHome(alias)) === defaultHome
+          || defaultAccount?.matchingHomes?.includes(profileHome(alias)));
+      const choices = [['', '자동 선택']];
+      if (defaultAccount?.home && !defaultRegistered && !defaultAccount.readOnly) {
+        const alias = nextName(defaultAccount.alias, name => Object.hasOwn(accounts, name));
+        choices.push([alias, `${alias} (자동 감지)`]);
+      }
+      for (const alias of aliases) {
+        const entry = accounts[alias];
+        if (entry && typeof entry === 'object' && entry.enabled === false) continue;
+        const exclusive = entry && typeof entry === 'object' && entry.exclusive === true;
+        choices.push([alias, exclusive ? `${alias} (전용)` : alias]);
+      }
+      return choices;
+    }
+
+    function pruneInvalidRoleFields(config = settingsDraft) {
+      if (!config?.roles) return;
+      const pruneAccount = (entry, agentId) => {
+        if (!entry || typeof entry !== 'object' || !entry.account) return;
+        if (!canPinAccount(agentId, config)) {
+          delete entry.account;
+          return;
+        }
+        const validAliases = new Set(agentAccountChoices(agentId, config).map(([alias]) => alias).filter(Boolean));
+        if (!validAliases.has(entry.account)) delete entry.account;
+      };
+      for (const role of Object.values(config.roles)) {
+        if (!role || typeof role !== 'object') continue;
+        if (role.agent) pruneAccount(role, role.agent);
+        delete role.finalReportSchema; delete role.schema;
+        for (const candidate of role.candidates ?? []) {
+          if (!candidate || typeof candidate !== 'object') continue;
+          delete candidate.account;
+          delete candidate.finalReportSchema; delete candidate.schema;
+        }
+      }
+    }
+
+    function renameRoleAccountReferencesMap(agentId, renames, config = settingsDraft) {
+      for (const role of Object.values(config?.roles ?? {})) {
+        if (!role || typeof role !== 'object') continue;
+        for (const entry of [role, ...(role.candidates ?? [])]) {
+          if (entry?.agent !== agentId || !renames.has(entry.account)) continue;
+          const alias = renames.get(entry.account);
+          if (alias === undefined) delete entry.account;
+          else entry.account = alias;
+        }
+      }
+    }
+
+    function normalizeRoleSlots(config) {
+      for (const role of Object.values(config.roles ?? {})) {
+        if (!role || !Object.hasOwn(role, 'mainPosition')) continue;
+        const candidates = role.candidates ?? [];
+        const position = Math.min(role.mainPosition, candidates.length);
+        if (position > 0) {
+          const first = candidates[0];
+          exchangeMainCandidate(role, first);
+          candidates.splice(0, 1);
+          candidates.splice(position - 1, 0, first);
+        }
+        delete role.mainPosition;
+      }
+    }
+
+    function roleCandidatesEditor(role, roleName, roleIndex, agentChoices, moveCandidate) {
+      const panel = node('div', undefined, 'role-candidates');
+      const candidates = role.candidates;
+      for (const [index, candidate] of candidates.entries()) {
+        const row = node('div', undefined, 'role-candidate');
+        const label = `하위 에이전트 ${index + 1}`;
+        row.setAttribute('role', 'group');
+        row.setAttribute('aria-label', label);
+        const actions = moveButtons(`${roleName} ${label}`, index + 1, candidates.length + 1, moveCandidate);
+        const select = field(row, label, candidate.agent, value => {
+          if (!canLeaveEditor()) {
+            select.value = candidate.agent;
+            return;
+          }
+          candidate.agent = value;
+          delete candidate.model;
+          delete candidate.account;
+          pruneInvalidRoleFields(settingsDraft);
+          const scrollLeft = row.closest('.table-scroll').scrollLeft;
+          renderSettings();
+          const table = editor.querySelector('.roles-table');
+          table.parentElement.scrollLeft = scrollLeft;
+          table.tBodies[roleIndex()].querySelectorAll('.role-candidate')[index]
+            .querySelector('[data-role-agent]').focus({ preventScroll: true });
+        }, { choices: agentChoices, required: true });
+        select.dataset.roleAgent = 'true';
+        select._syncAgents = entries => setSelectChoices(select, entries, candidate.agent, true);
+        select._syncAgents(agentChoices);
+        modelField(row, '모델', candidate.model, () => candidate.agent, value => { candidate.model = value; });
+        field(row, '추론 강도', candidate.effort, value => { candidate.effort = nullable(value); },
+          { choices: inherited(labeledChoices(settingsMeta.options.validEfforts)) });
+        field(row, '샌드박스', candidate.sandbox, value => { candidate.sandbox = nullable(value); },
+          { choices: inherited(labeledChoices(settingsMeta.options.sandboxModes)) });
+        field(row, '예상 사용량 (5시간 %)', candidate.quotaCost5h, value => {
+          candidate.quotaCost5h = value === '' ? null : Number(value);
+        }, { type: 'number', step: 'any' });
+        actions.append(action('삭제', () => {
+          if (!canLeaveEditor()) return;
+          candidates.splice(index, 1);
+          if (!candidates.length) delete role.candidates;
+          pruneInvalidRoleFields(settingsDraft);
+          renderSettings();
+          editor.querySelector('.roles-table').tBodies[roleIndex()].focus({ preventScroll: true });
+        }, 'cancel'));
+        row.append(actions);
+        panel.append(row);
+      }
+      return panel;
+    }
+
     function roleSettings() {
       const roles = settingsDraft.roles ?? {};
-      const names = Object.keys(roles).filter(name => roles[name] !== null);
+      const names = orderedRoleNames(roles);
       const heading = node('div', undefined, 'settings-heading');
-      const add = action('+ Add Role', () => {
+      const add = action('역할 추가', () => {
         if (!canLeaveEditor()) return;
         settingsDraft.roles ??= roles;
         const name = nextName('new-role', candidate => Object.hasOwn(roles, candidate));
         setEntry(roles, name, {});
         renderSettings();
-        Array.from(editor.querySelectorAll('[aria-label="Role name"]')).at(-1)?.select();
+        Array.from(editor.querySelectorAll('[aria-label="역할 이름"]')).at(-1)?.select();
       }, 'accent-action');
-      heading.append(node('h3', 'Roles'), add);
+      heading.append(node('h3', '역할'), add);
       editor.append(heading);
       if (!names.length) {
-        editor.append(node('p', 'No roles configured.', 'empty'));
+        editor.append(node('p', '설정된 역할이 없습니다.', 'empty'));
         return;
       }
 
       const wrap = node('div', undefined, 'table-scroll');
       const table = node('table', undefined, 'roles-table');
-      table.setAttribute('aria-label', 'Roles');
+      table.setAttribute('aria-label', '역할');
       const header = table.createTHead().insertRow();
       for (const [title, className] of [
-        ['Name', 'role-col-name'],
-        ['Agent', 'role-col-agent'],
-        ['Model', 'role-col-model'],
-        ['Effort', 'role-col-effort'],
-        ['Sandbox', 'role-col-sandbox'],
-        ['Quota (5h %)', 'role-col-quota'],
-        ['Actions', 'role-col-action']
+        ['이름', 'role-col-name'],
+        ['주 에이전트', 'role-col-agent'],
+        ['모델', 'role-col-model'],
+        ['추론 강도', 'role-col-effort'],
+        ['샌드박스', 'role-col-sandbox'],
+        ['쿼터 (5시간 %)', 'role-col-quota'],
+        ['재위임 금지', 'role-col-nodeleg'],
+        ['관리', 'role-col-action']
       ]) {
         header.append(node('th', title, className));
       }
 
-      const agentChoices = agentEntries();
-      for (const original of names) {
-        let key = original;
+      const agentChoices = connectedAgentEntries();
+      const roleItems = [];
+      hasPendingEditorChanges = () => roleItems.some(item => item.input.value.trim() !== item.key);
+      const commitRoleNames = () => {
+        const order = orderedRoleNames(roles);
+        return commitKeyRenames(roles, roleItems, renames => {
+          settingsDraft.roleOrder = order.map(name => renames.get(name) ?? name);
+        });
+      };
+      pendingEditorCommit = commitRoleNames;
+      for (const key of names) {
         const role = roles[key];
         const body = table.createTBody();
+        body.tabIndex = -1;
+        body.addEventListener('click', () => {
+          if (body.isConnected && !body.contains(document.activeElement)) body.focus({ preventScroll: true });
+        });
         const row1 = body.insertRow();
         const row2 = body.insertRow();
 
-        row1.insertCell().append(roleControl('input', 'Role name', key, value => {
-          const nextKey = value.trim();
-          renameEntry(roles, key, nextKey);
-          if (key !== nextKey) {
-            for (const agent of Object.values(settingsDraft.agents ?? {})) {
-              if (agent?.roles && Object.hasOwn(agent.roles, key) && !Object.hasOwn(agent.roles, nextKey)) {
-                setEntry(agent.roles, nextKey, agent.roles[key]);
-                delete agent.roles[key];
-              }
-            }
-            key = nextKey;
-          }
-        }, { required: true }));
+        const roleItem = editorNameInput('역할 이름', key, roleItems);
+        row1.insertCell().append(roleItem.input);
+        const roleIndex = () => roleItems.indexOf(roleItem);
 
-        const effectiveAgent = () => role.agent || settingsDraft.defaultAgent || settingsMeta.defaults.defaultAgent;
+        const effectiveAgent = () => role.agent || '';
+        const moveCandidate = (from, to, event) => {
+          const candidates = role.candidates;
+          if (from === 0 || to === 0) {
+            exchangeMainCandidate(role, candidates[0]);
+          } else {
+            [candidates[from - 1], candidates[to - 1]] = [candidates[to - 1], candidates[from - 1]];
+          }
+          renderRoleMove(event, table => {
+            const currentRole = table.tBodies[roleIndex()];
+            return to === 0 ? currentRole.querySelector('.role-main-controls .role-move')
+              : currentRole.querySelectorAll('.role-candidate .role-move')[to - 1];
+          });
+        };
         const modelCell = row1.insertCell();
-        const roleAgent = roleControl('select', 'Agent', role.agent ?? '', value => {
+        let syncRoleCapabilities;
+        const roleAgent = roleControl('select', '에이전트', role.agent ?? '', value => {
           role.agent = nullable(value);
           modelSelect._syncModels?.();
+          syncRoleCapabilities?.(true);
         }, { choices: inherited(agentChoices) });
+        roleAgent.title = '주 에이전트';
         roleAgent.dataset.roleAgent = 'true';
-        roleAgent._syncAgents = entries => setSelectChoices(roleAgent, inherited(entries), role.agent ?? '');
+        roleAgent._syncAgents = entries => {
+          setSelectChoices(roleAgent, inherited(entries), role.agent ?? '', true);
+          syncRoleCapabilities?.(false);
+        };
+        roleAgent._syncAgents(agentChoices);
         if (!table.querySelector('#settings-role-agent')) roleAgent.id = 'settings-role-agent';
         row1.insertBefore(node('td'), modelCell).append(roleAgent);
-        const modelSelect = modelField(modelCell, 'Model', role.model, effectiveAgent, value => {
+        const modelSelect = modelField(modelCell, '모델', role.model, effectiveAgent, value => {
           role.model = value;
         }, { compact: true });
 
-        const defaultRole = ownValue(settingsMeta.defaults.roles, key);
         for (const [label, fieldKey, choices] of [
-          ['Effort', 'effort', settingsMeta.options.validEfforts],
-          ['Sandbox', 'sandbox', settingsMeta.options.sandboxModes]
+          ['추론 강도', 'effort', settingsMeta.options.validEfforts],
+          ['샌드박스', 'sandbox', settingsMeta.options.sandboxModes]
         ]) {
-          row1.insertCell().append(roleControl('select', label, role[fieldKey] ?? defaultRole?.[fieldKey] ?? '', value => {
+          row1.insertCell().append(roleControl('select', label, role[fieldKey] ?? '', value => {
             if (value) role[fieldKey] = value;
             else delete role[fieldKey];
-          }, { choices: defaultRole?.[fieldKey] ? choices : inherited(choices) }));
+          }, { choices: inherited(labeledChoices(choices)) }));
         }
 
-        row1.insertCell().append(roleControl('input', 'Quota cost (5h %)', role.quotaCost5h, value => {
+        row1.insertCell().append(roleControl('input', '예상 사용량 (5시간 %)', role.quotaCost5h, value => {
           role.quotaCost5h = value === '' ? null : Number(value);
         }, { type: 'number', step: 'any', placeholder: '—' }));
 
+        const noDelegBox = node('input');
+        noDelegBox.type = 'checkbox';
+        noDelegBox.checked = Boolean(role.noDelegation);
+        noDelegBox.setAttribute('aria-label', `${key} 재위임 금지`);
+        noDelegBox.title = 'ai-subagent를 통한 재위임을 금지하는 지시를 추가합니다.';
+        noDelegBox.addEventListener('change', () => {
+          if (noDelegBox.checked) role.noDelegation = true;
+          else delete role.noDelegation;
+          updateSettingsActions();
+        });
+        const noDelegCell = row1.insertCell();
+        noDelegCell.className = 'role-nodeleg';
+        const mainControls = node('div', undefined, 'role-main-controls');
+        mainControls.append(noDelegBox);
+        if (role.candidates?.length) {
+          mainControls.append(moveButtons(`${key} 주 에이전트`, 0, role.candidates.length + 1, moveCandidate));
+        }
+        noDelegCell.append(mainControls);
+
         const actionCell = row1.insertCell();
-        actionCell.rowSpan = 2;
-        actionCell.append(action('Delete', () => {
-          delete roles[key];
-          for (const agent of Object.values(settingsDraft.agents ?? {})) {
-            if (agent?.roles && Object.hasOwn(agent.roles, key)) {
-              delete agent.roles[key];
-              if (!Object.keys(agent.roles).some(name => agent.roles[name] !== null)) delete agent.roles;
-            }
+        actionCell.rowSpan = role.candidates?.length ? 3 : 2;
+        const actions = node('div', undefined, 'role-actions');
+        actionCell.append(actions);
+        const moveRole = (from, to, event) => {
+          const order = orderedRoleNames(roles);
+          [order[from], order[to]] = [order[to], order[from]];
+          settingsDraft.roleOrder = order;
+          renderRoleMove(event, table => table.tBodies[to].querySelector('.role-actions'));
+        };
+        let roleMoveButtons;
+        roleItem.refreshMoveButtons = () => {
+          const buttons = moveButtons(`${roleItem.key} 역할`, roleIndex(), roleItems.length, moveRole);
+          if (roleMoveButtons) roleMoveButtons.replaceWith(buttons);
+          else actions.prepend(buttons);
+          roleMoveButtons = buttons;
+        };
+        actions.append(action('삭제', () => {
+          roleItems.splice(roleIndex(), 1);
+          delete roles[roleItem.key];
+          if (settingsDraft.roleOrder) settingsDraft.roleOrder = settingsDraft.roleOrder.filter(name => name !== roleItem.key);
+          body.remove();
+          if (commitRoleNames()) renderSettings();
+          else {
+            for (const item of roleItems) item.refreshMoveButtons();
+            updateSettingsActions();
           }
-          renderSettings();
         }, 'cancel'));
+        const addSub = action('하위 추가', () => {
+          if (!canLeaveEditor()) return;
+          const connected = connectedAgentEntries();
+          const candidates = role.candidates ?? [];
+          const used = new Set([effectiveAgent(), ...candidates.map(candidate => candidate.agent)]);
+          const agent = (connected.find(([id]) => !used.has(id)) ?? connected[0])?.[0];
+          if (!agent) return;
+          candidates.push({ id: crypto.randomUUID(), agent });
+          role.candidates = candidates;
+          pruneInvalidRoleFields(settingsDraft);
+          renderSettings();
+          editor.querySelector('.roles-table').tBodies[roleIndex()].querySelector('[data-add-role-candidate]').focus();
+        }, 'accent-action');
+        addSub.dataset.addRoleCandidate = '';
+        actions.append(addSub);
+        if (role.candidates?.length) {
+          const mode = node('label', undefined, 'cell-field');
+          mode.append(node('span', '호출 방식'), roleControl('select', '호출 방식', role.routingMode ?? 'distribution',
+            value => { role.routingMode = value; }, { choices: [['distribution', '분배'], ['sequential', '순차']] }));
+          actions.append(mode);
+        }
 
-        const schemaCell = row2.insertCell();
-        schemaCell.colSpan = 2;
-        schemaField(schemaCell, role.schema, value => { role.schema = value; }, { compact: true });
+        const detailCell = row2.insertCell();
+        detailCell.colSpan = 7;
+        const detailGrid = node('div', undefined, 'role-detail-grid');
 
-        const descCell = row2.insertCell();
-        descCell.colSpan = 2;
+        const leftStack = node('div', undefined, 'role-detail-stack');
+        const accountWrap = node('label', undefined, 'cell-field');
+        const accountSelect = roleControl('select', `${key} 고정 계정`, role.account ?? '', value => {
+          if (value) role.account = value;
+          else delete role.account;
+        }, { choices: agentAccountChoices(effectiveAgent()) });
+        accountSelect.title = '비워두면 자동 선택하며, 계정을 지정하면 해당 계정으로 고정 실행합니다.';
+        accountWrap.append(node('span', '고정 계정'), accountSelect);
+        leftStack.append(accountWrap);
+
+        syncRoleCapabilities = (clearOnAgentChange = false) => {
+          const agentId = effectiveAgent();
+          const showAccount = canPinAccount(agentId);
+          accountWrap.hidden = !showAccount;
+          if (!showAccount) {
+            if (clearOnAgentChange) delete role.account;
+          } else {
+            const choices = agentAccountChoices(agentId);
+            if (clearOnAgentChange && role.account && !choices.some(([alias]) => alias === role.account)) {
+              delete role.account;
+            }
+            setSelectChoices(accountSelect, choices, role.account ?? '', true);
+          }
+        };
+        syncRoleCapabilities(false);
+
         const descWrap = node('label', undefined, 'cell-field');
-        descWrap.append(node('span', 'Description'), roleControl('input', 'Description', role.description, value => {
+        descWrap.append(node('span', '설명'), roleControl('input', '설명', role.description, value => {
           role.description = nullable(value);
-        }, { placeholder: 'Role summary' }));
-        descCell.append(descWrap);
+        }, { placeholder: '역할 요약' }));
+        leftStack.append(descWrap);
 
-        const instCell = row2.insertCell();
-        instCell.colSpan = 2;
-        const instWrap = node('label', undefined, 'cell-field');
-        instWrap.append(node('span', 'Instructions'), roleControl('textarea', 'Instructions', role.instructions, value => {
+        const instWrap = node('label', undefined, 'cell-field role-detail-inst');
+        instWrap.append(node('span', '지시 사항'), roleControl('textarea', '지시 사항', role.instructions, value => {
           role.instructions = nullable(value);
-        }, { rows: 2, placeholder: 'Optional extra instructions' }));
-        instCell.append(instWrap);
+        }, { rows: 4, placeholder: '추가 지시 사항 (선택)' }));
+
+        detailGrid.append(leftStack, instWrap);
+        detailCell.append(detailGrid);
+
+        if (role.candidates?.length) {
+          const candidateCell = body.insertRow().insertCell();
+          candidateCell.colSpan = 7;
+          candidateCell.append(roleCandidatesEditor(role, key, roleIndex, agentChoices, moveCandidate));
+        }
       }
 
+      for (const item of roleItems) item.refreshMoveButtons();
+      validateUniqueInputs(roleItems);
       wrap.append(table);
       editor.append(wrap);
     }
@@ -1145,36 +1701,72 @@
     }
 
     function agentEntries(info = agentInfo()) {
-      const ids = new Set([...info.keys(), ...Object.keys(settingsDraft.agents ?? {})]);
+      const ids = new Set([...info.keys(), ...Object.keys(settingsDraft.agents ?? {}),
+        ...adapterEntries(settingsDraft).map(([, definition]) => definition.id)]);
       return [...ids].sort().map(id => [id, info.get(id)?.displayName || id]);
+    }
+
+    function adapterEntries(config) {
+      const entries = config?.customAdapters ?? [];
+      return Object.entries(entries).map(([key, adapter]) => [key, { id: key, ...adapter }]);
+    }
+
+    function connectionKey(id, config = settingsDraft) {
+      const agent = ownValue(config?.agents, id);
+      return JSON.stringify([agent?.useBuiltinConnection, agent?.executable,
+        adapterEntries(config).find(([, adapter]) => adapter.id === id)?.[1]]);
+    }
+
+    function connectionStatus(id, info = agentInfo()) {
+      const key = connectionKey(id);
+      const tested = testedConnections.get(id);
+      if (tested?.key === key) return tested;
+      if (key !== connectionKey(id, JSON.parse(settingsBaseline ?? '{}'))) return undefined;
+      return info.get(id);
+    }
+
+    function connectedAgentEntries(info = agentInfo()) {
+      return agentEntries(info).filter(([id]) => connectionStatus(id, info)?.available === true);
     }
 
     function updateSettingsAgents() {
       if (!settingsDraft) return;
       const info = agentInfo();
-      const entries = agentEntries(info);
-      const defaultAgentSelect = $('settings-default-agent');
-      if (defaultAgentSelect) {
-        setSelectChoices(defaultAgentSelect, entries, settingsDraft.defaultAgent ?? settingsMeta?.defaults?.defaultAgent ?? '');
-      }
+      const entries = connectedAgentEntries(info);
       for (const roleAgentSelect of editor.querySelectorAll('[data-role-agent]')) {
         roleAgentSelect._syncAgents?.(entries);
       }
+      for (const button of editor.querySelectorAll('[data-add-role-candidate]')) button.disabled = !entries.length;
       const picker = $('settings-agent-picker');
       if (!picker) return;
-      picker.replaceChildren(...entries.map(([id, label]) => new Option(label, id)));
+      picker.replaceChildren(...agentEntries(info).map(([id, label]) => new Option(label, id)));
       picker.value = selectedAgent ?? '';
       const badge = $('settings-agent-status');
-      const status = info.get(selectedAgent);
-      badge.textContent = status?.available === undefined ? 'Availability unknown' : status.available ? 'Available' : 'Unavailable';
+      const status = connectionStatus(selectedAgent, info);
+      const checking = connectionChecks.has(selectedAgent);
+      badge.textContent = checking ? '확인 중…' : status?.available === undefined ? '연결 확인 전'
+        : status.available ? '연결됨' : '사용 불가';
       badge.className = 'badge' + (status?.available === undefined ? '' : status.available ? ' completed' : ' failed');
-      badge.title = status?.reason ?? '';
+      $('settings-agent-detail').textContent = checking ? '' : status?.reason ?? status?.binary ?? '';
+      $('settings-test-connection').disabled = checking;
+      const add = $('settings-add-account');
+      add.disabled = !status?.available || !status.capabilities?.multiAccount || checking;
+      const accountHelp = $('settings-account-help');
+      accountHelp.textContent = !status?.available ? '계정을 추가하려면 먼저 연결을 확인해 주세요.'
+        : status.capabilities?.multiAccount ? ''
+          : $('settings-agent-mode').value === 'native' || !$('settings-agent-mode').value
+            ? '이 모드는 기존 CLI 로그인을 사용합니다. 계정 프로필을 추가하려면 ACP 또는 CLI를 선택해 주세요.'
+            : '계정을 추가하려면 연결 옵션에서 프로필 환경 변수 또는 인수를 지정해 주세요.';
+      if (selectedAgent === 'agy') {
+        accountHelp.textContent = [accountHelp.textContent, agyAccountHelp].filter(Boolean).join(' ');
+      }
+      accountHelp.hidden = !accountHelp.textContent;
     }
 
     async function refreshAgents() {
       const request = ++agentRequest;
       try {
-        const data = await api('/api/agents');
+        const data = await api('/api/agents?connections=1');
         if (request !== agentRequest) return;
         agents = data.agents;
         renderList();
@@ -1184,7 +1776,7 @@
           updateSettingsAgents();
         }
       } catch {
-        // Configured agents and historical task agents are usable while availability is unknown.
+        // Preserve the last connection results if the dashboard request fails.
       }
     }
 
@@ -1192,7 +1784,7 @@
       let array;
       try { array = JSON.parse(value); } catch {}
       if (!Array.isArray(array) || !array.every(part => typeof part === 'string')) {
-        throw new Error('Enter a JSON array of strings.');
+        throw new Error('문자열로 이루어진 JSON 배열을 입력해 주세요.');
       }
       return array;
     }
@@ -1214,7 +1806,7 @@
       const checkbox = node('input');
       checkbox.type = 'checkbox';
       checkbox.checked = checked;
-      checkbox.setAttribute('aria-label', `Enable account ${alias}`);
+      checkbox.setAttribute('aria-label', `${alias} 계정 사용`);
       checkbox.addEventListener('change', () => {
         change(checkbox.checked);
         updateSettingsActions();
@@ -1225,11 +1817,27 @@
       return checkbox;
     }
 
+    function accountExclusiveCell(row, alias, checked, change) {
+      const checkbox = node('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = checked;
+      checkbox.setAttribute('aria-label', `${alias} 전용 계정`);
+      checkbox.title = '전용 계정: 일반 자동 배정에서 제외되며, 역할에 고정하거나 직접 지정할 때만 사용합니다.';
+      checkbox.addEventListener('change', () => {
+        change(checkbox.checked);
+        updateSettingsActions();
+      });
+      const cell = row.insertCell();
+      cell.className = 'account-exclusive';
+      cell.append(checkbox);
+      return checkbox;
+    }
+
     function accountPriorityCell(row, alias, priority, change) {
       const { accountPriorities, defaultAccountPriority } = settingsMeta.options;
       const select = node('select');
-      const labels = ['Highest', 'High', 'Normal', 'Low', 'Lowest'];
-      select.setAttribute('aria-label', `Priority for account ${alias}`);
+      const labels = ['가장 높음', '높음', '보통', '낮음', '가장 낮음'];
+      select.setAttribute('aria-label', `${alias} 계정의 우선순위`);
       for (const [index, level] of accountPriorities.entries()) {
         select.add(new Option(`${level} · ${labels[index]}`, level));
       }
@@ -1244,7 +1852,7 @@
       return select;
     }
 
-    function accountQuotaCell(row, label, value, change) {
+    function accountQuotaCell(row, label, value, change, event = 'input') {
       const input = node('input');
       input.type = 'number';
       input.min = '0';
@@ -1253,7 +1861,7 @@
       input.placeholder = '0';
       input.value = value ?? '';
       input.setAttribute('aria-label', label);
-      input.addEventListener('input', () => {
+      input.addEventListener(event, () => {
         if (input.validity.valid) change(input.value === '' ? undefined : input.valueAsNumber);
         updateSettingsActions();
       });
@@ -1263,381 +1871,424 @@
       return input;
     }
 
+    const agyAccountHelp = '쉘을 열 때 원래 홈의 파일과 폴더(.gemini 제외)를 보조 홈에 연결합니다. Windows에서 연결 권한이 필요하면 확인창이 표시됩니다.';
+
     function accountTable(agent, edit) {
+      const isAgy = selectedAgent === 'agy';
       const accounts = agent.accounts ?? {};
+      const aliasItems = [];
+      hasPendingEditorChanges = () => aliasItems.some(item => item.input.value.trim() !== item.key);
+      const commitAccountAliases = () => commitKeyRenames(accounts, aliasItems,
+        renames => renameRoleAccountReferencesMap(selectedAgent, renames, settingsDraft));
+      pendingEditorCommit = commitAccountAliases;
       const heading = node('div', undefined, 'settings-heading');
-      heading.append(node('h3', 'Accounts'), action('+ Add Account', () => {
+      const add = action('계정 추가', () => {
         if (!canLeaveEditor()) return;
         edit('accounts', accounts);
         const alias = nextName('new-account', name => Object.hasOwn(accounts, name));
-        setEntry(accounts, alias, '');
+        setEntry(accounts, alias, isAgy ? { authMode: 'file', home: '' } : '');
         renderSettings();
-        Array.from(editor.querySelectorAll('[aria-label="Account alias"]')).at(-1)?.select();
-      }, 'accent-action'));
-      editor.append(heading);
+        Array.from(editor.querySelectorAll('[aria-label="계정 별칭"]')).at(-1)?.select();
+      }, 'accent-action');
+      add.id = 'settings-add-account';
+      const help = node('p', '', 'empty');
+      help.id = 'settings-account-help';
+      heading.append(node('h3', '계정'), add);
+      editor.append(heading, help);
       const aliases = Object.keys(accounts).filter(alias => accounts[alias] !== null);
       const defaultAccount = agentInfo().get(selectedAgent)?.defaultAccount;
       const normalizePath = value => String(value ?? '').trim().replace(/[\\/]+$/, '').toLowerCase();
       const defaultHome = normalizePath(defaultAccount?.home);
+      const isDefaultHome = home => Boolean(home) && (
+        (Boolean(defaultHome) && normalizePath(home) === defaultHome)
+        || Boolean(defaultAccount?.matchingHomes?.includes(home))
+      );
       const profileHome = alias => {
         const entry = accounts[alias];
         return typeof entry === 'string' ? entry : entry?.home;
       };
-      const defaultIndex = defaultAccount?.home ? aliases.findIndex(alias => normalizePath(profileHome(alias)) === defaultHome) : -1;
-      const defaultRegistered = defaultIndex !== -1 || aliases.some(alias => defaultAccount?.matchingHomes?.includes(profileHome(alias)));
-      const showDefaultRow = Boolean(defaultAccount?.home) && !defaultRegistered;
+      const authModeFor = alias => accounts[alias]?.authMode ?? 'unified';
+      const isDefaultAccount = alias => isAgy ? authModeFor(alias) === 'unified' : isDefaultHome(profileHome(alias));
+      const defaultIndex = aliases.findIndex(isDefaultAccount);
+      const showDefaultRow = Boolean(defaultAccount?.home) && defaultIndex === -1;
       if (defaultIndex > 0) {
         const [defaultAlias] = aliases.splice(defaultIndex, 1);
         aliases.unshift(defaultAlias);
       }
       if (!aliases.length && !showDefaultRow) {
-        editor.append(node('p', 'No accounts configured.', 'empty'));
+        editor.append(node('p', '설정된 계정이 없습니다.', 'empty'));
         return;
       }
       const table = node('table', undefined, 'accounts');
-      table.setAttribute('aria-label', 'Accounts');
+      table.setAttribute('aria-label', '계정');
       const header = table.createTHead().insertRow();
-      header.append(node('th', 'Enabled', 'account-enabled'), node('th', 'Priority', 'account-priority'),
-        node('th', 'Alias', 'account-alias'), node('th', 'Home path'),
-        node('th', 'Min. 5h (%)', 'account-quota'), node('th', 'Min. 7d (%)', 'account-quota'),
-        node('th', 'Actions', 'account-action'));
+      header.append(node('th', '사용', 'account-enabled'), node('th', '전용', 'account-exclusive'),
+        node('th', '우선순위', 'account-priority'),
+        node('th', '별칭', 'account-alias'), node('th', '홈 경로'),
+        node('th', '5시간 최소 (%)', 'account-quota'), node('th', '7일 최소 (%)', 'account-quota'),
+        node('th', '관리', 'account-action'));
       const rows = table.createTBody();
       if (showDefaultRow) {
-        const alias = nextName(defaultAccount.alias, name => Object.hasOwn(accounts, name));
+        let alias = nextName(defaultAccount.alias, name => Object.hasOwn(accounts, name));
         const row = rows.insertRow();
-        const updateDefault = (key, value) => {
-          if (value === undefined && !Object.hasOwn(accounts, alias)) return;
+        const editDefault = (key, value, label) => {
+          if (!canLeaveEditor()) return false;
+          if (value === undefined) return true;
+          alias = nextName(defaultAccount.alias, name => Object.hasOwn(accounts, name));
           edit('accounts', accounts);
-          setEntry(accounts, alias, { home: defaultAccount.home, ...ownValue(accounts, alias), [key]: value });
+          setEntry(accounts, alias, { ...(isAgy ? { authMode: 'unified' } : { home: defaultAccount.home }),
+            [key]: value });
+          if (key === 'enabled' && !value) pruneInvalidRoleFields(settingsDraft);
+          renderSettings();
+          Array.from(editor.querySelectorAll('.accounts [aria-label]'))
+            .find(control => control.getAttribute('aria-label') === `${alias} ${label}`)?.focus();
+          return true;
         };
         if (defaultAccount.readOnly) {
           row.insertCell().textContent = '—';
           row.insertCell().textContent = '—';
+          row.insertCell().textContent = '—';
         } else {
-          const editDefault = (key, value, label) => {
-            updateDefault(key, value);
-            renderSettings();
-            Array.from(editor.querySelectorAll('.accounts [aria-label]'))
-              .find(control => control.getAttribute('aria-label') === label)?.focus();
-          };
-          accountEnabledCell(row, alias, true, enabled => editDefault('enabled', enabled, `Enable account ${alias}`));
-          accountPriorityCell(row, alias, undefined, priority => editDefault('priority', priority, `Priority for account ${alias}`));
+          const enabledControl = accountEnabledCell(row, alias, true, enabled => {
+            if (!editDefault('enabled', enabled, '계정 사용')) enabledControl.checked = !enabled;
+          });
+          const exclusiveControl = accountExclusiveCell(row, alias, false, exclusive => {
+            if (!editDefault('exclusive', exclusive, '전용 계정')) exclusiveControl.checked = !exclusive;
+          });
+          const priorityControl = accountPriorityCell(row, alias, undefined, priority => {
+            if (!editDefault('priority', priority, '계정의 우선순위')) {
+              priorityControl.value = settingsMeta.options.defaultAccountPriority;
+            }
+          });
         }
-        row.insertCell().append(node('span', `${alias} (auto)`, 'badge'));
-        row.insertCell().append(node('span', defaultAccount.home));
+        row.insertCell().append(node('span', `${alias} (자동 감지)`, 'badge'));
+        row.insertCell().append(node('span', isAgy ? '기본 (통합 로그인)' : defaultAccount.home));
         if (defaultAccount.readOnly) {
           row.insertCell().textContent = '—';
           row.insertCell().textContent = '—';
         } else {
-          accountQuotaCell(row, `Minimum 5h quota for account ${alias}`, undefined, value => updateDefault('minFiveHourQuota', value));
-          accountQuotaCell(row, `Minimum 7d quota for account ${alias}`, undefined, value => updateDefault('minWeeklyQuota', value));
+          for (const [key, label] of [['minFiveHourQuota', '계정의 5시간 최소 쿼터'],
+            ['minWeeklyQuota', '계정의 7일 최소 쿼터']]) {
+            const control = accountQuotaCell(row, `${alias} ${label}`, undefined, value => {
+              if (!editDefault(key, value, label)) control.value = '';
+            }, 'change');
+          }
         }
-        row.insertCell().append(node('span', defaultAccount.readOnly ? 'CLI login' : 'Built-in', 'badge'));
+        row.insertCell().append(node('span', defaultAccount.readOnly ? 'CLI 로그인' : '내장', 'badge'));
       }
-      for (const original of aliases) {
-        let key = original;
+      for (const key of aliases) {
         const row = rows.insertRow();
         const account = accounts[key];
+        const aliasItem = editorNameInput('계정 별칭', key, aliasItems);
         const updateAccount = (field, value) => {
-          const entry = accounts[key];
-          setEntry(accounts, key, { ...(typeof entry === 'string' ? { home: entry } : entry), [field]: value });
+          const entry = accounts[aliasItem.key];
+          setEntry(accounts, aliasItem.key, { ...(typeof entry === 'string' ? { home: entry } : entry), [field]: value });
         };
-        const enabled = accountEnabledCell(row, key, account.enabled !== false, checked => updateAccount('enabled', checked));
+        const enabled = accountEnabledCell(row, key, account.enabled !== false, checked => {
+          updateAccount('enabled', checked);
+          if (!checked) pruneInvalidRoleFields(settingsDraft);
+        });
+        const exclusive = accountExclusiveCell(row, key, account.exclusive === true, checked => updateAccount('exclusive', checked));
         const priority = accountPriorityCell(row, key, account.priority, value => updateAccount('priority', value));
-        row.insertCell().append(accountInput('Account alias', key, value => {
-          const alias = value.trim();
-          renameEntry(accounts, key, alias);
-          key = alias;
-          enabled.setAttribute('aria-label', `Enable account ${key}`);
-          priority.setAttribute('aria-label', `Priority for account ${key}`);
-          minFiveHourQuota.setAttribute('aria-label', `Minimum 5h quota for account ${key}`);
-          minWeeklyQuota.setAttribute('aria-label', `Minimum 7d quota for account ${key}`);
-        }));
-        row.insertCell().append(accountInput('Account home path', typeof account === 'string' ? account : account.home, value => {
-          const entry = accounts[key];
-          setEntry(accounts, key, typeof entry === 'string' ? value : { ...entry, home: value });
-        }));
-        const minFiveHourQuota = accountQuotaCell(row, `Minimum 5h quota for account ${key}`, account.minFiveHourQuota,
+        row.insertCell().append(aliasItem.input);
+        aliasItem.onKeyUpdated = alias => {
+          enabled.setAttribute('aria-label', `${alias} 계정 사용`);
+          exclusive.setAttribute('aria-label', `${alias} 전용 계정`);
+          priority.setAttribute('aria-label', `${alias} 계정의 우선순위`);
+          minFiveHourQuota.setAttribute('aria-label', `${alias} 계정의 5시간 최소 쿼터`);
+          minWeeklyQuota.setAttribute('aria-label', `${alias} 계정의 7일 최소 쿼터`);
+        };
+        const mode = isAgy ? authModeFor(key) : null;
+        let homeInput;
+        if (isAgy && mode === 'unified') {
+          row.insertCell().append(node('span', '기본 (통합 로그인)'));
+        } else {
+          homeInput = accountInput('계정 홈 경로', typeof account === 'string' ? account : account.home, value => {
+            const entry = accounts[aliasItem.key];
+            setEntry(accounts, aliasItem.key, isAgy ? { ...entry, home: value, authMode: 'file' }
+              : typeof entry === 'string' ? value : { ...entry, home: value });
+          });
+          row.insertCell().append(homeInput);
+        }
+        const minFiveHourQuota = accountQuotaCell(row, `${key} 계정의 5시간 최소 쿼터`, account.minFiveHourQuota,
           value => updateAccount('minFiveHourQuota', value));
-        const minWeeklyQuota = accountQuotaCell(row, `Minimum 7d quota for account ${key}`, account.minWeeklyQuota,
+        const minWeeklyQuota = accountQuotaCell(row, `${key} 계정의 7일 최소 쿼터`, account.minWeeklyQuota,
           value => updateAccount('minWeeklyQuota', value));
-        row.insertCell().append(action('Delete', () => {
-          delete accounts[key];
-          renderSettings();
-        }, 'cancel'));
+        const actions = node('div', undefined, 'account-action-buttons');
+        if (!isDefaultAccount(key)) {
+          const shellButton = action('쉘 열기', async () => {
+            const home = homeInput?.value.trim();
+            if (!home) {
+              settingsMessage('쉘을 열려면 먼저 계정 홈 경로를 입력해 주세요.', true);
+              homeInput.focus();
+              return;
+            }
+            const adapter = connectionDefinition(selectedAgent, agentInfo().get(selectedAgent));
+            const alias = aliasItem.input.value.trim() || aliasItem.key;
+            const body = { agent: selectedAgent, alias, home, ...(isAgy && { authMode: 'file' }) };
+            if (!isAgy && adapter.type && adapter.type !== 'native') body.definition = { ...adapter, id: selectedAgent };
+            shellButton.disabled = true;
+            try {
+              const result = await api('/api/agents/open-shell', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+              });
+              const warnings = result.linkWarnings ?? [];
+              const reasons = {
+                EEXIST: '같은 이름의 항목이 있음',
+                LINK_ELEVATION_FAILED: '관리자 승인을 받지 못함',
+                LINK_CREATE_FAILED: '심볼릭 링크 생성 실패'
+              };
+              const details = warnings.map(({ name, code }) => `${name} (${reasons[code] ?? code})`).join(', ');
+              settingsMessage(warnings.length
+                ? `쉘을 열었습니다. 동기화하지 못한 항목 ${details}`
+                : `${body.agent}/${alias} 계정의 환경 변수가 설정된 쉘을 열었습니다.`, warnings.length > 0);
+            } catch (error) {
+              settingsMessage(error.message, true);
+            } finally {
+              shellButton.disabled = false;
+            }
+          });
+          shellButton.title = '이 계정의 환경 변수가 적용된 새 쉘 창 열기';
+          actions.append(shellButton);
+          const removeButton = action('등록 해제', () => {
+            aliasItems.splice(aliasItems.indexOf(aliasItem), 1);
+            delete accounts[aliasItem.key];
+            renameRoleAccountReferencesMap(selectedAgent, new Map([[aliasItem.key, undefined]]));
+            row.remove();
+            if (commitAccountAliases()) {
+              pruneInvalidRoleFields(settingsDraft);
+              renderSettings();
+            } else updateSettingsActions();
+          }, 'cancel');
+          removeButton.title = '계정 설정에서 제거합니다. 홈 폴더, 로그인 토큰, 링크는 그대로 둡니다.';
+          actions.append(removeButton);
+        } else {
+          actions.append(node('span', '기본 계정', 'badge'));
+        }
+        row.insertCell().append(actions);
       }
+      validateUniqueInputs(aliasItems);
       const wrap = node('div', undefined, 'table-scroll account-table-scroll');
       wrap.append(table);
       editor.append(wrap);
     }
 
-    function roleOverrideSummary(baseRole) {
-      if (!baseRole) return 'Base role is not in current Roles.';
-      const parts = [];
-      if (baseRole.agent) parts.push(`agent: ${baseRole.agent}`);
-      if (baseRole.model) parts.push(`model: ${baseRole.model}`);
-      if (baseRole.effort) parts.push(`effort: ${baseRole.effort}`);
-      if (baseRole.sandbox) parts.push(`sandbox: ${baseRole.sandbox}`);
-      if (baseRole.schema) parts.push(`schema: ${baseRole.schema}`);
-      return parts.length ? `Base: ${parts.join(' · ')}` : 'Base: inherits defaults';
-    }
-
-    function roleOverridesSection(agent, edit) {
-      const overrides = agent.roles ?? {};
-      const configuredRoles = Object.keys(settingsDraft.roles ?? {})
-        .filter(name => settingsDraft.roles[name] !== null);
-      const overrideNames = Object.keys(overrides).filter(name => overrides[name] !== null);
-      const availableRoles = configuredRoles.filter(name => !overrideNames.includes(name));
-
-      const heading = node('div', undefined, 'settings-heading');
-      const controls = node('div', undefined, 'settings-actions');
-      const rolePicker = node('select');
-      rolePicker.id = 'settings-agent-role-picker';
-      rolePicker.setAttribute('aria-label', 'Role to override');
-      if (availableRoles.length) {
-        for (const name of availableRoles) rolePicker.add(new Option(name, name));
-      } else {
-        rolePicker.add(new Option(configuredRoles.length ? 'All roles overridden' : 'No roles available', ''));
-        rolePicker.disabled = true;
-      }
-      const addButton = action('+ Add Role Override', () => {
-        if (!canLeaveEditor() || !rolePicker.value) return;
-        edit('roles', overrides);
-        setEntry(overrides, rolePicker.value, {});
-        renderSettings();
-      }, 'accent-action');
-      addButton.id = 'settings-add-agent-role';
-      addButton.disabled = !availableRoles.length;
-      controls.append(rolePicker, addButton);
-      heading.append(node('h3', 'Role Overrides'), controls);
-      editor.append(heading);
-
-      if (!overrideNames.length) {
-        editor.append(node('p', 'No role overrides configured. This agent follows each role\'s default settings.', 'empty'));
-        return;
-      }
-
-      const list = node('div', undefined, 'role-override-list');
-      for (const roleName of overrideNames) {
-        const override = overrides[roleName];
-        const baseRole = ownValue(settingsDraft.roles, roleName);
-        const card = node('section', undefined, 'role-override-card');
-        card.dataset.roleOverride = roleName;
-
-        const head = node('div', undefined, 'role-override-head');
-        const title = node('div', undefined, 'role-override-title');
-        title.append(node('strong', roleName), node('small', roleOverrideSummary(baseRole)));
-        const removeButton = action('Delete', () => {
-          delete overrides[roleName];
-          if (!Object.keys(overrides).some(name => overrides[name] !== null)) delete agent.roles;
-          renderSettings();
-        }, 'cancel');
-        removeButton.setAttribute('aria-label', `Delete ${roleName} override`);
-        head.append(title, removeButton);
-        card.append(head);
-
-        const grid = node('div', undefined, 'settings-grid');
-        const modelLeading = [['', baseRole?.model ? `Follow role (${baseRole.model})` : 'Follow role']];
-        if (baseRole?.model) modelLeading.push([AGENT_DEFAULT_CHOICE, 'Use agent default']);
-        const initialModel = Object.hasOwn(override, 'model')
-          ? (override.model === null ? AGENT_DEFAULT_CHOICE : override.model)
-          : '';
-        modelField(grid, 'Model', initialModel, () => selectedAgent, value => {
-          if (value === '') delete override.model;
-          else if (value === AGENT_DEFAULT_CHOICE) override.model = null;
-          else override.model = value;
-        }, { leadingChoices: modelLeading, rawValue: true });
-
-        for (const [label, key, choices] of [
-          ['Effort', 'effort', settingsMeta.options.validEfforts],
-          ['Sandbox', 'sandbox', settingsMeta.options.sandboxModes]
-        ]) {
-          const baseValue = baseRole?.[key];
-          const fieldChoices = [['', baseValue ? `Follow role (${baseValue})` : 'Follow role']];
-          if (baseValue) fieldChoices.push([AGENT_DEFAULT_CHOICE, 'Use agent default']);
-          fieldChoices.push(...choices);
-          const initialValue = Object.hasOwn(override, key)
-            ? (override[key] === null ? AGENT_DEFAULT_CHOICE : override[key])
-            : '';
-          field(grid, label, initialValue, value => {
-            if (value === '') delete override[key];
-            else if (value === AGENT_DEFAULT_CHOICE) override[key] = null;
-            else override[key] = value;
-          }, { choices: fieldChoices });
-        }
-
-        const schemaLeading = [['', baseRole?.schema ? `Follow role (${baseRole.schema})` : 'Follow role']];
-        if (baseRole?.schema) schemaLeading.push([AGENT_DEFAULT_CHOICE, 'None (clear role schema)']);
-        const initialSchema = Object.hasOwn(override, 'schema')
-          ? (override.schema === null ? AGENT_DEFAULT_CHOICE : override.schema)
-          : '';
-        schemaField(grid, initialSchema, value => {
-          if (value === '') delete override.schema;
-          else if (value === AGENT_DEFAULT_CHOICE) override.schema = null;
-          else override.schema = value;
-        }, { leadingChoices: schemaLeading, rawValue: true });
-
-        field(grid, 'Quota cost (5h %)', Object.hasOwn(override, 'quotaCost5h') ? override.quotaCost5h : '', value => {
-          if (value === '') delete override.quotaCost5h;
-          else override.quotaCost5h = Number(value);
-        }, {
-          type: 'number', step: 'any',
-          placeholder: baseRole?.quotaCost5h != null ? `Follow role (${baseRole.quotaCost5h})` : 'Follow role'
-        });
-
-        field(grid, 'Instructions', Object.hasOwn(override, 'instructions') ? override.instructions : '', value => {
-          if (value === '') delete override.instructions;
-          else override.instructions = value;
-        }, {
-          rows: 3, wide: true,
-          placeholder: baseRole?.instructions ? 'Follow role instructions (enter text to override)' : 'Follow role'
-        });
-
-        card.append(grid);
-        list.append(card);
-      }
-      editor.append(list);
-    }
-
     function agentSettings() {
       const entries = agentEntries();
       if (!entries.some(([id]) => id === selectedAgent)) selectedAgent = entries[0]?.[0];
+      const addAgent = node('div', undefined, 'settings-heading');
+      const idInput = field(addAgent, '에이전트 ID', '', () => {}, { placeholder: 'my-agent' });
+      addAgent.hidden = true;
+      idInput.addEventListener('input', () => idInput.setCustomValidity(''));
+      addAgent.append(action('에이전트 만들기', () => {
+        const id = idInput.value.trim();
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id) || agentEntries().some(([key]) => key === id)) {
+          idInput.setCustomValidity('영문자, 숫자, 마침표, 밑줄, 하이픈을 사용해 중복되지 않는 에이전트 ID를 입력해 주세요.');
+          idInput.reportValidity();
+          return;
+        }
+        if (!canLeaveEditor()) return;
+        putAdapter({ id, type: 'cli', command: '' });
+        selectedAgent = id;
+        renderSettings();
+        $('settings-agent-command')?.focus();
+      }, 'accent-action'));
+      addAgent.append(action('취소', () => { idInput.setCustomValidity(''); addAgent.hidden = true; }));
+      const add = action('에이전트 추가', () => {
+        if (!canLeaveEditor()) return;
+        addAgent.hidden = false;
+        idInput.focus();
+      }, 'accent-action');
+      const picker = selectItem('에이전트', entries, selectedAgent, id => { selectedAgent = id; renderSettings(); }, add);
+      editor.append(addAgent);
       if (selectedAgent === undefined) {
-        editor.append(node('p', 'No agents available.', 'empty'));
         return;
       }
-      const picker = selectItem('Agent', entries, selectedAgent, id => { selectedAgent = id; renderSettings(); });
       picker.id = 'settings-agent-picker';
-      const badge = node('span');
-      badge.id = 'settings-agent-status';
-      picker.parentElement.parentElement.append(badge);
-      updateSettingsAgents();
       const agent = ownValue(settingsDraft.agents, selectedAgent) ?? {};
       const edit = (key, value) => {
         setEntry(settingsDraft.agents ??= {}, selectedAgent, agent);
         agent[key] = value;
       };
+      connectionSettings(selectedAgent, edit);
+      accountTable(agent, edit);
+      editor.append(node('h3', '에이전트 설정'));
       const grid = node('div', undefined, 'settings-grid agent-defaults');
-      modelField(grid, 'Default model', agent.defaultModel, () => selectedAgent, value => edit('defaultModel', value));
-      field(grid, 'Default effort', agent.defaultEffort, value => edit('defaultEffort', nullable(value)),
-        { choices: inherited(settingsMeta.options.validEfforts) });
-      field(grid, 'Default sandbox', agent.defaultSandbox, value => {
-        if (value) edit('defaultSandbox', value);
-        else delete agent.defaultSandbox;
-      }, { choices: inherited(settingsMeta.options.sandboxModes) });
-      field(grid, 'Quota command', Array.isArray(agent.quotaCommand) ? JSON.stringify(agent.quotaCommand) : agent.quotaCommand, value => {
+      field(grid, '쿼터 조회 명령', Array.isArray(agent.quotaCommand) ? JSON.stringify(agent.quotaCommand) : agent.quotaCommand, value => {
         const command = value.trim();
         edit('quotaCommand', command.startsWith('[') ? jsonArray(command) : nullable(command));
-      }, { wide: true, hint: () => 'Enter a command string or a JSON array starting with the executable.' });
+      }, { wide: true, hint: () => '명령 문자열 또는 실행 파일로 시작하는 JSON 배열을 입력해 주세요.' });
       editor.append(grid);
-      accountTable(agent, edit);
-      roleOverridesSection(agent, edit);
+      updateSettingsAgents();
     }
 
-    function adapterId(key, adapter, list) {
-      return list ? adapter.id : adapter.id ?? key;
+    function putAdapter(adapter) {
+      const [existingKey] = adapterEntries(settingsDraft).find(([, entry]) => entry.id === adapter.id) ?? [];
+      const entries = settingsDraft.customAdapters ??= {};
+      if (existingKey !== undefined) setEntry(entries, existingKey, adapter);
+      else if (Array.isArray(entries)) entries.push(adapter);
+      else setEntry(entries, nextName(adapter.id, id => Object.hasOwn(entries, id)), adapter);
     }
 
-    function adapterSettings() {
-      const adapters = settingsDraft.customAdapters ?? [];
-      const list = Array.isArray(adapters);
-      const entries = Object.entries(adapters);
-      if (!entries.some(([key]) => key === selectedAdapter)) selectedAdapter = entries[0]?.[0];
-      const add = action('+ Add Adapter', () => {
+    function connectionDefinition(id, info) {
+      const agent = ownValue(settingsDraft.agents, id);
+      if (agent?.useBuiltinConnection && info?.nativeConnection) {
+        return { ...info.nativeConnection, command: agent.executable ?? info.nativeConnection.command };
+      }
+      const [, adapter] = adapterEntries(settingsDraft).find(([, definition]) => definition.id === id) ?? [];
+      return adapter ?? (info?.connection ? { ...info.connection, id } : { id, command: id });
+    }
+
+    function connectionSettings(id, editAgent) {
+      const info = agentInfo().get(id);
+      const adapter = connectionDefinition(id, info);
+      const panel = node('section', undefined, 'connection-panel');
+      const heading = node('div', undefined, 'settings-heading');
+      const test = action('연결 테스트', async () => {
         if (!canLeaveEditor()) return;
-        const id = nextName('new-adapter', name => entries.some(([key, adapter]) => key === name || adapterId(key, adapter, list) === name));
-        const definition = { id, type: 'cli', command: '' };
-        if (list) {
-          selectedAdapter = String(adapters.push(definition) - 1);
-        } else {
-          setEntry(adapters, id, definition);
-          selectedAdapter = id;
+        const key = connectionKey(id);
+        const body = { agent: id };
+        if (adapter.type === 'native') body.executable = adapter.command;
+        else if (adapter.type) body.definition = { ...adapter, id };
+        connectionChecks.add(id);
+        updateSettingsAgents();
+        try {
+          const status = await api('/api/agents/test-connection', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+          });
+          testedConnections.set(id, { key, ...status });
+        } catch (error) {
+          testedConnections.set(id, { key, available: false, reason: error.message });
+        } finally {
+          connectionChecks.delete(id);
+          updateSettingsAgents();
         }
-        settingsDraft.customAdapters = adapters;
-        renderSettings();
-        editor.querySelector('input').select();
       }, 'accent-action');
-      const picker = selectItem('Adapter', entries.map(([key, adapter]) => [key, adapterId(key, adapter, list)]), selectedAdapter,
-        key => { selectedAdapter = key; renderSettings(); }, add);
-      const adapter = ownValue(adapters, selectedAdapter);
-      if (!adapter) {
-        editor.append(node('p', 'No inline adapters configured.', 'empty'));
-        if (settingsMeta.adaptersDir) editor.append(node('p', settingsMeta.adaptersDir, 'empty'));
-        return;
-      }
-      const grid = node('div', undefined, 'settings-grid');
-      field(grid, 'ID', adapterId(selectedAdapter, adapter, list), value => {
-        const id = value.trim();
-        if (!id) throw new Error('Enter an adapter ID.');
-        if (entries.some(([key, other]) => key !== selectedAdapter && adapterId(key, other, list) === id)) {
-          throw new Error('This adapter ID is already in use.');
+      test.id = 'settings-test-connection';
+      heading.append(node('h3', '연결'), test);
+      const status = node('div', undefined, 'connection-status');
+      status.setAttribute('role', 'status');
+      const badge = node('span');
+      const detail = node('span');
+      badge.id = 'settings-agent-status';
+      detail.id = 'settings-agent-detail';
+      status.append(badge, detail);
+      panel.append(heading, status);
+      editor.append(panel);
+      const grid = node('div', undefined, 'settings-grid connection-fields');
+      panel.append(grid);
+      const persist = () => {
+        if (adapter.type === 'native') {
+          editAgent('useBuiltinConnection', true);
+          editAgent('executable', adapter.command);
+        } else {
+          if (ownValue(settingsDraft.agents, id)?.useBuiltinConnection) editAgent('useBuiltinConnection', false);
+          putAdapter(adapter);
         }
-        adapter.id = id;
-        picker.selectedOptions[0].textContent = id;
-      }, { required: true });
-      field(grid, 'Display name', adapter.displayName, value => {
-        if (value.trim()) adapter.displayName = value;
-        else delete adapter.displayName;
-      });
-      field(grid, 'Type', adapter.type, value => {
-        adapter.type = value;
-        showAdapterFields();
-      }, { choices: ['cli', 'acp'], required: true });
-      field(grid, 'Command', adapter.command, value => {
-        if (!value.trim()) throw new Error('Enter an executable command.');
-        adapter.command = value;
-      }, { required: true });
-      const arrayField = (label, key, hint) => field(grid, label, adapter[key] && JSON.stringify(adapter[key]), value => {
-        if (value.trim()) adapter[key] = jsonArray(value);
-        else delete adapter[key];
+        testedConnections.delete(id);
+        updateSettingsAgents();
+      };
+      const choices = [['acp', 'ACP'], ['cli', 'CLI']];
+      if (info?.nativeConnection) choices.unshift(['native', '내장']);
+      else if (!adapter.type) choices.unshift(['', info ? '플러그인' : '설정되지 않음']);
+      const mode = field(grid, '연결 모드', adapter.type ?? '', value => {
+        if (!value || value === adapter.type) return;
+        if (!canLeaveEditor()) {
+          mode.value = adapter.type ?? '';
+          return;
+        }
+        if (value === 'native') Object.assign(adapter, info.nativeConnection);
+        else {
+          if (value === 'cli') adapter.args = ['{{prompt}}'];
+          if (value === 'acp') adapter.args = info?.connection?.type === 'acp' ? info.connection.args : [];
+          adapter.type = value;
+        }
+        persist();
+        renderSettings();
+        $('settings-agent-command')?.focus();
+      }, { choices });
+      mode.id = 'settings-agent-mode';
+      if (!adapter.type) return;
+      const change = (key, value) => {
+        if (value === undefined) delete adapter[key];
+        else adapter[key] = value;
+        persist();
+      };
+      const textField = (parent, label, key, options = {}) => field(parent, label, adapter[key], value => {
+        const text = value.trim();
+        if (options.required && !text) throw new Error('실행 명령 또는 경로를 입력해 주세요.');
+        change(key, text || undefined);
+      }, options);
+      const command = textField(grid, '실행 명령 또는 경로', 'command', { required: true });
+      command.id = 'settings-agent-command';
+      if (adapter.type === 'native') return;
+      const arrayField = (parent, label, key, hint) => field(parent, label, adapter[key] && JSON.stringify(adapter[key]), value => {
+        change(key, value.trim() ? jsonArray(value) : undefined);
       }, { hint: () => hint });
-      arrayField('Arguments', 'args', 'Enter a JSON array of argument strings.');
-      const outputFormat = field(grid, 'Output format', adapter.outputFormat ?? 'text', value => {
-        adapter.outputFormat = value;
-      }, { choices: ['text', 'json', 'ndjson'] });
-      const resumeArgs = arrayField('Resume arguments', 'resumeArgs',
-        'A JSON array appended when resuming. Use {{sessionId}} for the session ID.');
-      const resume = field(grid, 'Resume sessions', String(adapter.resume ?? true), value => {
-        adapter.resume = value === 'true';
-      }, { choices: [['true', 'Enabled'], ['false', 'Disabled']] });
-      function showAdapterFields() {
-        for (const [control, type] of [[outputFormat, 'cli'], [resumeArgs, 'cli'], [resume, 'acp']]) {
-          control.parentElement.hidden = control.disabled = adapter.type !== type;
-        }
+      textField(grid, '표시 이름', 'displayName');
+      arrayField(grid, '실행 인수', 'args', '실행 인수를 JSON 배열로 입력해 주세요.');
+      const advanced = node('details');
+      advanced.append(node('summary', '고급 연결 옵션'));
+      const options = node('div', undefined, 'settings-grid');
+      advanced.append(options);
+      panel.append(advanced);
+      arrayField(options, '버전 확인 인수', 'versionArgs', '기본값은 ["--version"]입니다.');
+      field(options, '환경 변수', adapter.env && JSON.stringify(adapter.env), value => {
+        const env = value.trim() ? parseInputJson(value) : undefined;
+        if (env !== undefined && (!env || typeof env !== 'object' || Array.isArray(env))) throw new Error('JSON 객체를 입력해 주세요.');
+        change('env', env);
+      }, { hint: () => '실행 파일에 전달할 환경 변수를 JSON 객체로 입력해 주세요.' });
+      textField(options, '계정 프로필 환경 변수', 'accountHomeEnv', { placeholder: '예: MY_AGENT_HOME' });
+      arrayField(options, '계정 프로필 인수', 'accountArgs', '계정 홈 경로는 {{home}}으로 지정해 주세요.');
+      arrayField(options, '샌드박스 모드', 'sandboxModes', '지원하는 모드를 JSON 배열로 입력해 주세요.');
+      if (adapter.type === 'acp') {
+        textField(options, '대체 실행 명령', 'fallbackCommand');
+        field(options, '세션 이어서 실행', String(adapter.resume ?? true), value => change('resume', value === 'true'),
+          { choices: [['true', '사용'], ['false', '사용 안 함']] });
+      } else {
+        field(options, '출력 형식', adapter.outputFormat ?? 'text', value => change('outputFormat', value),
+          { choices: [['text', '텍스트'], ['json', 'JSON'], ['ndjson', 'NDJSON']] });
+        textField(options, '출력 필드', 'outputField');
+        textField(options, '세션 ID 필드', 'sessionIdField');
+        arrayField(options, '이어서 실행할 때 사용할 인수', 'resumeArgs', '세션 ID는 {{sessionId}}로 지정해 주세요.');
+        field(options, '프롬프트 입력 방식', String(adapter.promptViaStdin ?? false), value => change('promptViaStdin', value === 'true'),
+          { choices: [['false', '명령줄 인수'], ['true', '표준 입력']] });
       }
-      showAdapterFields();
-      const modes = settingsMeta.options.sandboxModes;
-      field(grid, 'Sandbox modes', JSON.stringify(adapter.sandboxModes ?? modes), value => {
-        const selected = jsonArray(value);
-        if (!selected.every(mode => modes.includes(mode))) throw new Error('Use only ' + modes.join(', ') + '.');
-        adapter.sandboxModes = selected;
-      }, { wide: true, required: true, hint: () => 'Enter a JSON array with the supported sandbox modes.' });
-      const actions = node('div', undefined, 'settings-heading');
-      actions.append(action('Delete Adapter', () => {
-        if (list) adapters.splice(Number(selectedAdapter), 1);
-        else delete adapters[selectedAdapter];
+      const [key] = adapterEntries(settingsDraft).find(([, entry]) => entry.id === id) ?? [];
+      if (key === undefined) return;
+      panel.append(action('사용자 지정 연결 삭제', () => {
+        if (!canLeaveEditor()) return;
+        const adapters = settingsDraft.customAdapters;
+        if (Array.isArray(adapters)) adapters.splice(Number(key), 1);
+        else delete adapters[key];
+        testedConnections.delete(id);
         renderSettings();
       }, 'cancel'));
-      editor.append(grid, actions);
+    }
+
+    function parseInputJson(value) {
+      try { return JSON.parse(value); }
+      catch { throw new Error('JSON 형식이 올바르지 않습니다.'); }
     }
 
     function rawSettings() {
-      const input = field(editor, 'Configuration JSON', JSON.stringify(settingsDraft, null, 2), () => {
+      const input = field(editor, '설정 JSON', JSON.stringify(settingsDraft, null, 2), () => {
         rawEdited = true;
         $('raw-feedback').textContent = '';
       }, { rows: 20 });
       input.id = 'raw-json';
       input.spellcheck = false;
       const actions = node('div', undefined, 'settings-heading');
-      actions.append(action('Apply JSON', () => settingsOperation(async () => {
-        const config = JSON.parse(input.value);
+      actions.append(action('JSON 적용', () => settingsOperation(async () => {
+        const config = parseInputJson(input.value);
         await configRequest('/validate', 'POST', { config });
+        normalizeRoleSlots(config);
         settingsDraft = config;
         rawEdited = false;
         input.value = JSON.stringify(config, null, 2);
-        $('raw-feedback').textContent = 'JSON applied to the draft.';
+        $('raw-feedback').textContent = '편집 중인 설정에 JSON을 적용했습니다.';
         settingsMessage('');
-      }), 'accent-action'), action('Discard JSON edits', () => {
+      }), 'accent-action'), action('JSON 편집 취소', () => {
         rawEdited = false;
         renderSettings();
       }));
@@ -1648,20 +2299,29 @@
     }
 
     function renderSettings() {
+      pendingEditorCommit = null;
+      hasPendingEditorChanges = () => false;
       editor.replaceChildren();
       if (settingsDraft) {
-        const render = { general: generalSettings, roles: roleSettings, agents: agentSettings, adapters: adapterSettings, raw: rawSettings };
+        const render = { general: generalSettings, roles: roleSettings, agents: agentSettings, raw: rawSettings };
         render[section]();
+        updateSettingsAgents();
       }
-      for (const button of sectionButtons) button.setAttribute('aria-pressed', String(button.dataset.section === section));
+      for (const button of sectionButtons) {
+        const active = button.dataset.section === section;
+        button.setAttribute('aria-selected', String(active));
+        button.tabIndex = active ? 0 : -1;
+        if (active) $('settings-panel').setAttribute('aria-labelledby', button.id);
+      }
       updateSettingsActions();
     }
 
-    for (const button of sectionButtons) button.addEventListener('click', () => {
-      if (section === button.dataset.section || !canLeaveEditor()) return;
+    bindTabs(sectionButtons, button => {
+      if (section === button.dataset.section) return true;
+      if (!canLeaveEditor()) return false;
       if (rawEdited) {
-        $('raw-feedback').textContent = 'Apply or discard the JSON edits before switching sections.';
-        return;
+        $('raw-feedback').textContent = '탭을 바꾸려면 JSON 편집 내용을 적용하거나 취소해 주세요.';
+        return false;
       }
       section = button.dataset.section;
       settingsMessage('');
@@ -1676,25 +2336,25 @@
     $('save-settings').addEventListener('click', () => {
       if (!canLeaveEditor()) return;
       void settingsOperation(async () => {
-        const config = rawEdited ? JSON.parse($('raw-json').value) : settingsDraft;
+        const config = rawEdited ? parseInputJson($('raw-json').value) : settingsDraft;
+        if (!rawEdited) pruneInvalidRoleFields(config);
         receiveSettings(await configRequest('', 'PUT', { config }));
-        settingsMessage('Settings saved.');
+        settingsMessage('설정을 저장했습니다.');
         refreshSettingsDependents();
       });
     });
     $('reload-settings').addEventListener('click', () => {
-      if ($('settings-dirty').hidden || confirm('Discard unsaved changes and reload settings?')) void loadSettings();
+      if ($('settings-dirty').hidden || confirm('저장하지 않은 변경을 버리고 설정을 다시 불러오시겠습니까?')) void loadSettings();
     });
     $('reset-settings').addEventListener('click', () => {
-      $('reset-import-codex').checked = true;
       $('reset-dialog').returnValue = '';
       $('reset-dialog').showModal();
     });
     $('reset-dialog').addEventListener('close', () => {
       if ($('reset-dialog').returnValue !== 'reset') return;
       void settingsOperation(async () => {
-        receiveSettings(await configRequest('/reset', 'POST', { importCodex: $('reset-import-codex').checked }));
-        settingsMessage('Settings reset to defaults.');
+        receiveSettings(await configRequest('/reset', 'POST', {}));
+        settingsMessage('설정을 기본값으로 되돌렸습니다.');
         refreshSettingsDependents();
       });
     });

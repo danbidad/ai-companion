@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
 import { APP_NAME, TASK_STATUS } from '../contracts.mjs';
+import { cutoffMsForDays } from '../core/store.mjs';
 import { createServices, hasWarning, isFailed, isRunning, readEventChanges, readOptional, resultForRun, taskIdOf } from './data.mjs';
 
 const STATUS_ICON = {
@@ -11,6 +12,11 @@ const STATUS_ICON = {
   [TASK_STATUS.LOST]: '✗'
 };
 const FILTERS = ['all', 'running', 'failed'];
+const tasksInRange = (tasks, days, now) => {
+  const cutoff = cutoffMsForDays(days, now);
+  return cutoff === null ? tasks : tasks.filter(task =>
+    isRunning(task) || Date.parse(task.updatedAt ?? task.createdAt ?? '') >= cutoff);
+};
 const visibleTasks = (tasks, filter) => tasks.filter(task =>
   filter === 'all' || (filter === 'running' ? isRunning(task) : isFailed(task)));
 const clean = value => stripVTControlCharacters(String(value ?? '')).replace(/[\p{Cc}\p{Cf}]/gu, ' ');
@@ -54,21 +60,22 @@ function taskLine(task, selected, now, width) {
 }
 
 export function renderTuiFrame({
-  tasks = [], selectedIndex = 0, events = [], result, filter = 'all', showDetail = false,
+  tasks = [], selectedIndex = 0, events = [], result, filter = 'all', days = 2, showDetail = false,
   width = 120, height = 30, now = Date.now()
 } = {}) {
-  const filtered = visibleTasks(tasks, filter);
+  const scoped = tasksInRange(tasks, days, now);
+  const filtered = visibleTasks(scoped, filter);
   const index = Math.max(0, Math.min(selectedIndex, filtered.length - 1));
   const selected = filtered[index];
   const counts = [
-    `실행 중 ${tasks.filter(isRunning).length}`,
-    `완료 ${tasks.filter(task => task.status === TASK_STATUS.COMPLETED).length}`,
-    `실패 ${tasks.filter(isFailed).length}`,
-    `경고 ${tasks.filter(hasWarning).length}`
+    `실행 중 ${scoped.filter(isRunning).length}`,
+    `완료 ${scoped.filter(task => task.status === TASK_STATUS.COMPLETED).length}`,
+    `실패 ${scoped.filter(isFailed).length}`,
+    `경고 ${scoped.filter(hasWarning).length}`
   ];
   const lines = [
-    `${APP_NAME} top  |  ${counts.join('  ')}  |  필터 ${filter}`,
-    '↑/↓ j/k 이동  Enter 로그/결과  f 필터  c 취소  r 새로고침  q 종료',
+    `${APP_NAME} top [${days === null ? 'all' : `${days}d`}]  |  ${counts.join('  ')}  |  필터 ${filter}`,
+    '↑/↓ j/k 이동  Enter 로그/결과  d 기간  f 필터  c 취소  r 새로고침  q 종료',
     ''
   ];
   const listHeight = Math.max(1, Math.floor((height - 5) / 2));
@@ -85,14 +92,13 @@ export function renderTuiFrame({
     }
     lines.push('', `${showDetail ? 'Result' : 'Events'}  ${taskIdOf(selected)}  (${index + 1}/${filtered.length})`);
     if (showDetail) {
-      const value = result?.structuredOutput ?? result?.rawOutput;
-      const preview = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+      const preview = result?.rawOutput ?? '';
       lines.push(...(preview ? preview.split(/\r?\n/) : ['결과가 아직 없습니다.']));
     } else {
       const remaining = Math.max(0, height - lines.length);
       const recent = remaining ? events.slice(-remaining) : [];
       lines.push(...recent.map(event =>
-        `${event.timestamp ?? '—'}  ${event.type ?? '—'}  ${event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? event.tool ?? ''}`));
+        `${event.timestamp ?? '—'}  ${event.type ?? '—'}  ${event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? event.toolCallId ?? ''}`));
       if (events.length === 0) lines.push('이벤트가 아직 없습니다.');
     }
   }
@@ -110,6 +116,7 @@ export async function startTui({
   let selectedIndex = 0;
   let selectedId;
   let filter = 'all';
+  let days = 2;
   let showDetail = false;
   let confirmation;
   let notice = '';
@@ -121,7 +128,9 @@ export async function startTui({
 
   async function refresh() {
     tasks = await taskStore.listTasks(options);
-    const filtered = visibleTasks(tasks, filter);
+    const range = days;
+    const now = Date.now();
+    const filtered = visibleTasks(tasksInRange(tasks, range, now), filter);
     const previous = filtered.findIndex(task => taskIdOf(task) === selectedId);
     selectedIndex = previous >= 0 ? previous : Math.max(0, Math.min(selectedIndex, filtered.length - 1));
     const selected = filtered[selectedIndex];
@@ -135,12 +144,12 @@ export async function startTui({
       timeline = { id, cursor: change.cursor, events: events.concat(change.events).slice(-100) };
     }
     const result = id && detail ? await readOptional((taskId, opts) => taskStore.readResult(taskId, opts), id, options) : null;
-    if (stopped || id !== selectedId || detail !== showDetail) return;
+    if (stopped || id !== selectedId || detail !== showDetail || range !== days) return;
     const width = stdout.columns || 120;
     const height = stdout.rows || 30;
     const footer = confirmation ? `태스크 ${confirmation} 취소? (y/N)` : notice;
     const frame = renderTuiFrame({ tasks, selectedIndex, events: timeline?.id === id ? timeline?.events : [],
-      result: resultForRun(selected, result), filter, showDetail, width,
+      result: resultForRun(selected, result), filter, days: range, now, showDetail, width,
       height: Math.max(1, height - (footer ? 1 : 0)) });
     const output = footer ? `${frame}\n${fit(footer, width)}` : frame;
     stdout.write(interactive ? `\x1b[H\x1b[2J${output.replaceAll('\n', '\r\n')}` : `${output}\n`);
@@ -210,12 +219,14 @@ export async function startTui({
         filter = FILTERS[(FILTERS.indexOf(filter) + 1) % FILTERS.length];
         selectedIndex = 0;
         selectedId = undefined;
+      } else if (key === 'd') {
+        days = days === null ? 2 : null;
       } else if (key === '\r' || key === '\n') {
         showDetail = !showDetail;
       } else if (key === 'c' && !cancelling) {
         if (isRunning(tasks.find(task => taskIdOf(task) === selectedId))) confirmation = selectedId;
       } else if (['j', 'k', '\x1b[B', '\x1b[A'].includes(key)) {
-        const filtered = visibleTasks(tasks, filter);
+        const filtered = visibleTasks(tasksInRange(tasks, days), filter);
         const step = key === 'j' || key === '\x1b[B' ? 1 : -1;
         selectedIndex = Math.max(0, Math.min(selectedIndex + step, filtered.length - 1));
         selectedId = filtered[selectedIndex] ? taskIdOf(filtered[selectedIndex]) : undefined;

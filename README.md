@@ -33,19 +33,19 @@ aic ui
 
 - 프롬프트는 위치 인자, `--prompt-file` (`-f`), 표준 입력(stdin) 순으로 선택합니다. `aic run -- --로 시작하는 프롬프트`처럼 `--` 뒤에는 옵션 형태의 텍스트도 전달할 수 있습니다.
 - `aic run --dry-run --json ...`으로 역할·에이전트·모델·권한·계정 선택 계획을 실행 전에 확인할 수 있습니다. `--write`는 `workspace-write`, `--danger`는 `danger`를 지정합니다. 실행마다 `--sandbox`, `--write`, `--danger` 중 하나를 사용합니다.
-- `--schema code-change`처럼 출력 스키마를 적용할 수 있습니다. 기본 프리셋은 `code-change`, `investigate`, `test-run`, `review`이며 JSON Schema 파일 경로도 받을 수 있습니다. 첫 결과가 스키마 검증에 실패하면 세션을 이어갈 수 있는 어댑터에서 한 번 교정합니다.
-- `resume`은 원래 작업을 이어가며 이전 에이전트, 계정, 모델, 실행 옵션, 작업 디렉터리, 스키마, 세션을 이어받습니다. `--model`, `--cwd` 같은 명시 옵션으로 값을 바꿀 수 있으며, 에이전트나 계정을 바꾸면 새 세션으로 시작합니다.
+- 작업자 프롬프트에는 보고서 작성 가이드라인(`assets/protocols/report-guide.md`)이 자동 주입됩니다. 모든 최종 응답은 YAML frontmatter(`status: completed|continue|needs_input|blocked`, `summary`)로 시작하며, `--doc`를 붙이면 `aic`가 결과 문서 파일로 자동 저장합니다.
+- `resume`은 원래 작업을 이어가며 이전 에이전트, 계정, 모델, 실행 옵션, 작업 디렉터리, 세션을 이어받습니다. `--model`, `--cwd` 같은 명시 옵션으로 값을 바꿀 수 있으며, 에이전트나 계정을 바꾸면 새 세션으로 시작합니다.
 - `ps`는 최근 20개 작업을 표시합니다. `--all`로 기본 개수 제한을 해제하고 `--limit`으로 개수를 지정합니다. `show`에서 작업 메타데이터와 최근 이벤트를, `logs --raw`에서 어댑터 원문 로그를, `result --raw`에서 어댑터의 최종 텍스트를 확인합니다.
 - `aic cancel TASK_ID --reason "작업 중단"`으로 활성 작업을 취소할 수 있습니다. `aic gc`는 사라진 워커의 작업을 `lost`로 기록합니다.
 - `aic help`로 명령 목록과 주제별 가이드를 확인합니다. `aic help <명령>`, `aic help <주제>`, `aic help <키워드...>`(한국어/영어 검색), `aic help all`, `aic help --json`을 지원합니다.
 
-기본 데이터 디렉터리는 `~/.ai-companion`이며 `AI_COMPANION_HOME`으로 변경할 수 있습니다. `config.json`, `roles.json`, `accounts.json`, `models.json`, `adapters/`, `tasks/`가 이 디렉터리에 저장됩니다. `aic init --no-import-codex`는 기존 오케스트레이터 계정 가져오기를 끕니다. 설정 파일이 이미 있으면 `--force`를 지정했을 때 덮어씁니다.
+기본 데이터 디렉터리는 `~/.agents/.ai-companion`이며 `AI_COMPANION_HOME`으로 변경할 수 있습니다. `config.json`, `roles.json`, `accounts.json`, `models.json`, `adapters/`, `tasks/`가 이 디렉터리에 저장됩니다. 설정 파일이 이미 있으면 `--force`를 지정했을 때 덮어씁니다.
 
 등록된 계정의 CLI를 직접 사용하려면 `aic accounts <에이전트>`로 별칭을 확인한 뒤 `aic shell <에이전트> <계정>`을 실행합니다. 예를 들어 `aic shell codex worker-a`로 연 셸에서 `codex`를 실행하면 `worker-a` 프로필의 실행 옵션이나 로그인 상태를 확인하고 다시 로그인할 수 있습니다. `exit`로 원래 셸에 돌아갑니다. Codex와 Claude Code, 그리고 계정용 환경변수를 정의하는 어댑터를 지원합니다.
 
 ## 역할과 계정 설정
 
-기본 설정은 `~/.ai-companion/config.json`에, 역할 목록은 `~/.ai-companion/roles.json`에 별도 파일로 저장합니다. 아래 예시의 역할과 에이전트는 설치 환경에 맞게 수정하세요. 실행할 때 `-r`로 역할을 고르고 `-a`, `-m`, `-e` 등으로 원하는 값을 덮어쓸 수 있습니다. 기본 내장 역할은 `explore`, `implement`, `review`, `create-test`, `verify-ui`, `hard`, `normal`, `light`이며 `aic roles`로 현재 구성을 확인합니다.
+기본 설정은 `~/.agents/.ai-companion/config.json`에, 역할 목록은 `~/.agents/.ai-companion/roles.json`에 별도 파일로 저장합니다. 아래 예시의 역할과 에이전트는 설치 환경에 맞게 수정하세요. 실행할 때 `-r`로 역할을 고르고 `-a`, `-m`, `-e` 등으로 원하는 값을 덮어쓸 수 있습니다. 기본 내장 역할은 `explore`, `implement`, `create-test`, `verify-ui`, `hard`, `normal`, `light`이며 `aic roles`로 현재 구성을 확인합니다.
 
 새 테스트를 작성할 때는 `create-test`(`gpt-6-luna`, `max`)를 사용합니다. 기존 테스트를 실행할 때는 프로젝트의 테스트 명령을 직접 호출합니다.
 
@@ -54,34 +54,33 @@ aic ui
   "explore": {
     "description": "기존 코드 흐름 조사",
     "agent": "codex",
+    "model": "gpt-6-luna",
+    "effort": "xhigh",
     "sandbox": "read-only",
-    "schema": "investigate",
+    "noDelegation": true,
     "instructions": "진입점과 호출 관계를 파일 경로와 함께 정리하세요."
   },
   "implement": {
     "description": "코드 구현 및 확인",
     "agent": "codex",
+    "model": "gpt-6.2-sol",
     "effort": "high",
-    "sandbox": "workspace-write",
-    "schema": "code-change"
-  },
-  "review": {
-    "description": "회귀 및 오류 검토",
-    "agent": "claude",
-    "sandbox": "read-only",
-    "schema": "review"
+    "sandbox": "workspace-write"
   },
   "verify-ui": {
     "description": "화면과 사용자 흐름 점검",
-    "agent": "agy",
-    "sandbox": "workspace-write"
+    "agent": "codex",
+    "model": "gpt-6-luna",
+    "effort": "high",
+    "sandbox": "workspace-write",
+    "noDelegation": true
   }
 }
 ```
 
-`config.json`의 `agents.<에이전트>.roles.<역할>`로 에이전트별 역할 옵션을 재정의할 수 있습니다. `-a`를 직접 지정하지 않고 `-r <역할>`만 지정했을 때, 주 에이전트를 사용할 수 없거나 잔여 쿼터가 부족하면 해당 역할 재정의를 가진 다른 에이전트로 자동 폴백합니다.
+`agent`, `model`, `effort`, `sandbox` 4개는 모두 필수이며, 역할이나 CLI 옵션에서 하나라도 빠지면 즉시 에러가 납니다. 주 에이전트 대체가 필요하면 역할 내부의 `candidates`를 사용합니다.
 
-계정 목록은 `~/.ai-companion/accounts.json`에 별도 파일로 저장합니다.
+계정 목록은 `~/.agents/.ai-companion/accounts.json`에 별도 파일로 저장합니다.
 
 ```json
 {
@@ -92,13 +91,30 @@ aic ui
 }
 ```
 
-기본 설정 위에 사용자 설정이 병합됩니다. 위 예시에서 지정하지 않은 기존 역할 필드에는 기본값이 적용됩니다. `codex`, `claude` 같은 다중 계정 지원 에이전트는 기본 홈(`CODEX_HOME`/`~/.codex`, `CLAUDE_CONFIG_DIR`/`~/.claude` 등)이 존재하고 목록에 없으면 `default` 계정으로 자동 포함됩니다. `aic accounts [에이전트]`와 `aic quota [에이전트]`에서 등록한 계정과 5시간·주간 잔여 사용량을 확인합니다. 계정을 직접 지정하려면 `--account worker-a`, 후보를 제한하려면 `--pool worker-a,worker-b`, 특정 계정을 제외하려면 `--exclude worker-a`(또는 `--exclude worker-a,worker-b`), 호출한 오케스트레이터 계정을 빼려면 `--exclude-orchestrator`를 사용합니다(`--account`는 나머지 세 옵션과 함께 쓸 수 없습니다).
+`roles.json`이 존재하면 내장 역할 대신 해당 파일이 그대로 사용됩니다. `codex`, `claude` 같은 다중 계정 지원 에이전트는 기본 홈(`CODEX_HOME`/`~/.codex`, `CLAUDE_CONFIG_DIR`/`~/.claude` 등)이 존재하고 목록에 없으면 `default` 계정으로 자동 포함됩니다. `aic accounts [에이전트]`와 `aic quota [에이전트]`에서 등록한 계정과 5시간·주간 잔여 사용량을 확인합니다. 계정을 직접 지정하려면 `--account worker-a`, 후보를 제한하려면 `--pool worker-a,worker-b`, 특정 계정을 제외하려면 `--exclude worker-a`(또는 `--exclude worker-a,worker-b`), 호출한 오케스트레이터 계정을 빼려면 `--exclude-orchestrator`를 사용합니다(`--account`는 나머지 세 옵션과 함께 쓸 수 없습니다).
 
-에이전트별 사용 가능 모델 목록은 `~/.ai-companion/models.json`에 캐시되며 웹 대시보드(`aic ui`)의 설정 편집기에서 조회하거나 새로고침할 수 있습니다.
+에이전트별 사용 가능 모델 목록은 `~/.agents/.ai-companion/models.json`에 캐시되며 웹 대시보드(`aic ui`)의 설정 편집기에서 조회하거나 새로고침할 수 있습니다.
+
+### AGY 보조 계정
+
+기본 계정은 기존 통합 로그인을 사용합니다. 보조 계정에는 각각 다른 홈 경로를 지정합니다. 웹 설정에서 홈 경로를 입력하거나 `accounts.json`의 `agy` 항목에 아래처럼 등록합니다.
+
+```json
+{
+  "agy": {
+    "worker-a": { "authMode": "file", "home": "C:/agent-profiles/agy-a" },
+    "worker-b": { "authMode": "file", "home": "C:/agent-profiles/agy-b" }
+  }
+}
+```
+
+각 보조 계정은 지정한 경로를 Windows의 `USERPROFILE`로 사용하고 파일에 로그인 토큰을 저장합니다. 처음 사용하기 전에 `aic shell agy worker-a`로 셸을 열어 `agy login`을 실행합니다. 기존 보조 계정도 홈 경로를 지정한 뒤 새 홈에서 로그인합니다.
+
+보조 계정의 셸을 열 때마다 원래 홈 바로 아래의 파일과 폴더를 동기화합니다. `.gemini`는 보조 계정마다 독립적으로 유지합니다. 끊어진 링크는 지우고 빠진 항목은 심볼릭 링크로 연결합니다. 같은 이름의 파일이나 폴더가 보조 홈에 있으면 보존하고, 연결에 실패한 항목은 셸을 연 뒤 표시합니다. Windows에서 일반 권한으로 심볼릭 링크를 만들 수 없으면 링크 생성용 관리자 승인 창이 한 번 뜹니다. 로그인 셸은 일반 권한으로 열립니다.
 
 ## 어댑터 추가
 
-파일을 `~/.ai-companion/adapters/`에 저장하거나 `config.json`의 `customAdapters`에 정의한 뒤 `aic agents`로 등록 여부를 확인합니다. `AI_COMPANION_HOME`을 설정했다면 그 경로 아래 `adapters/`를 사용합니다.
+파일을 `~/.agents/.ai-companion/adapters/`에 저장하거나 `config.json`의 `customAdapters`에 정의한 뒤 `aic agents`로 등록 여부를 확인합니다. `AI_COMPANION_HOME`을 설정했다면 그 경로 아래 `adapters/`를 사용합니다.
 
 ### 선언적 CLI 어댑터
 
@@ -163,7 +179,7 @@ export default {
 
 ## 스킬
 
-Claude Code(`claude/ai-orchestrator`), Gemini/Antigravity(`gemini/ai-orchestrator`), Codex/공용 에이전트(`agents/ai-orchestrator`, `agents/luna-subagent`) 및 Codex 서브에이전트 역할 정의(`codex-roles/`)를 [`skills/`](skills/README.md)에 함께 배포합니다. 포함 목록과 설치 위치는 [`skills/README.md`](skills/README.md)를 참고하세요.
+Codex, Gemini CLI, Antigravity 앱 및 CLI는 [`skills/agents/`](skills/agents/)의 공용 스킬을 `~/.agents/skills/`에서 함께 사용합니다. Claude Code용 스킬, Codex 서브에이전트 역할 정의, 독립형 Antigravity IDE의 설치 경로는 [스킬 설치 안내](skills/README.md)를 참고하세요.
 
 ## AI 오케스트레이터 연동
 
@@ -186,7 +202,7 @@ tool_timeout_sec = 3600
 
 ```sh
 aic run -d --json -r explore "설정 로딩 흐름 조사"
-aic run -d --json -r review "최근 변경 사항 검토"
+aic run -d --json -r hard "최근 변경 사항 검토"
 aic watch ID1 ID2 --wake-on-alert --json
 ```
 

@@ -54,18 +54,14 @@ function dedupeModels(...groups) {
 
 function configuredModelsForAgent(config, agentId) {
   const models = [];
-  const defaultModel = config?.agents?.[agentId]?.defaultModel;
-  if (typeof defaultModel === 'string' && defaultModel.trim()) models.push(defaultModel.trim());
   for (const role of Object.values(config?.roles ?? {})) {
     if (!role || typeof role !== 'object') continue;
-    const roleAgent = role.agent ?? config?.defaultAgent ?? 'codex';
+    const roleAgent = role.agent;
     if (roleAgent === agentId && typeof role.model === 'string' && role.model.trim()) {
       models.push(role.model.trim());
     }
-  }
-  for (const override of Object.values(config?.agents?.[agentId]?.roles ?? {})) {
-    if (override && typeof override === 'object' && typeof override.model === 'string' && override.model.trim()) {
-      models.push(override.model.trim());
+    for (const candidate of role.candidates ?? []) {
+      if (candidate.agent === agentId && typeof candidate.model === 'string' && candidate.model.trim()) models.push(candidate.model.trim());
     }
   }
   return models;
@@ -128,14 +124,14 @@ function runCliCapture(command, args, { timeoutMs = DEFAULT_DISCOVERY_TIMEOUT_MS
   });
 }
 
-async function discoverCodexModels({ config, timeoutMs = DEFAULT_DISCOVERY_TIMEOUT_MS, spawnCommand } = {}) {
+async function discoverCodexModels({ config, command = 'codex', timeoutMs = DEFAULT_DISCOVERY_TIMEOUT_MS, spawnCommand } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('Codex model/list timed out')), timeoutMs);
   timer.unref?.();
   try {
-    if (resolveBinary('codex')) {
+    if (resolveBinary(command)) {
       const response = await runStdioRpc({ cwd: process.cwd(), signal: controller.signal }, {
-        command: 'codex',
+        command,
         args: ['app-server', '--stdio'],
         spawnCommand,
         version: null,
@@ -189,24 +185,34 @@ function resolveCommandCodeBinary() {
 }
 
 /**
- * Discover available models for a single agent and merge any models already referenced in `config`.
+ * Discover available models for a single agent, falling back to models referenced in `config` only when discovery returns none.
  */
 export async function discoverAgentModels({ agentId, adapter, config, timeoutMs = DEFAULT_DISCOVERY_TIMEOUT_MS, spawnCommand } = {}) {
   const configured = configuredModelsForAgent(config, agentId);
   let discovered = { source: 'config', models: [] };
+  let error;
 
   try {
     if (typeof adapter?.listModels === 'function') {
-      const list = await adapter.listModels({ config, timeoutMs });
-      if (Array.isArray(list) && list.length) discovered = { source: 'adapter', models: dedupeModels(list) };
+      const command = adapter.connection?.command;
+      if (command && !spawnCommand && !resolveBinary(command)) {
+        error = `실행 파일을 찾을 수 없습니다: ${command}`;
+      } else {
+        const list = await adapter.listModels({ config, timeoutMs });
+        if (Array.isArray(list) && list.length) discovered = { source: 'adapter', models: dedupeModels(list) };
+        else error = `${command ?? agentId}가 모델 목록을 반환하지 않았습니다.`;
+      }
     } else if (agentId === 'codex') {
-      discovered = await discoverCodexModels({ config, timeoutMs, spawnCommand });
+      discovered = await discoverCodexModels({ config, command: adapter?.connection?.command, timeoutMs, spawnCommand });
     } else if (agentId === 'agy') {
-      const binary = resolveBinary('agy');
+      const binary = resolveBinary(adapter?.connection?.command ?? 'agy');
       if (binary) {
         const result = await runCliCapture(binary, ['models'], { timeoutMs, spawnCommand });
         const parsed = result.ok ? parseAgentModelsOutput('agy', result.stdout) : [];
         if (parsed.length) discovered = { source: 'agy-cli', models: parsed };
+        else error = `${binary} models 실행에 실패했거나 결과가 비어 있습니다.`;
+      } else {
+        error = `실행 파일을 찾을 수 없습니다: ${adapter?.connection?.command ?? 'agy'}`;
       }
     } else if (agentId === 'command-code') {
       const binary = resolveCommandCodeBinary();
@@ -215,26 +221,20 @@ export async function discoverAgentModels({ agentId, adapter, config, timeoutMs 
         const parsed = result.ok ? parseAgentModelsOutput('command-code', result.stdout) : [];
         if (parsed.length) discovered = { source: 'command-code-cli', models: parsed };
       }
-    } else if (agentId === 'opencode') {
-      const binary = resolveBinary('opencode');
-      if (binary) {
-        const result = await runCliCapture(binary, ['models'], { timeoutMs, spawnCommand });
-        const parsed = result.ok ? parseAgentModelsOutput('opencode', result.stdout) : [];
-        if (parsed.length) discovered = { source: 'opencode-cli', models: parsed };
-      }
     } else if (agentId === 'claude') {
       const claudeSettings = readJsonSafe(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json'));
       const active = typeof claudeSettings?.model === 'string' ? [claudeSettings.model] : [];
       discovered = { source: 'claude-defaults', models: dedupeModels(CLAUDE_DEFAULT_MODELS, active) };
     }
-  } catch {
-    // Discovery failures fall back cleanly to configured models.
+  } catch (caught) {
+    error = caught?.message || String(caught);
   }
 
   return {
     source: discovered.source,
     updatedAt: new Date().toISOString(),
-    models: dedupeModels(discovered.models, configured)
+    ...(error ? { error } : {}),
+    models: discovered.models.length ? dedupeModels(discovered.models) : dedupeModels(configured)
   };
 }
 

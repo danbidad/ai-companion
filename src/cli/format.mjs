@@ -1,5 +1,8 @@
+import fs from 'node:fs';
 import { styleText, stripVTControlCharacters } from 'node:util';
-import { accountHomeFor } from '../core/account-router.mjs';
+import { isToolEvent } from '../contracts.mjs';
+import { accountAuthModeFor, accountHomeFor } from '../core/account-router.mjs';
+import { fileAccountHome } from '../adapters/agy/home.mjs';
 export { renderHelp } from './help.mjs';
 
 const segmenter = new Intl.Segmenter();
@@ -56,7 +59,11 @@ export function renderTaskDetail(task, events = [], result) {
   const details = Object.entries({
     Task: task.taskId, Status: task.status, Run: task.runCount, Agent: task.agent, Role: task.role,
     Model: task.model, Effort: task.effort, Sandbox: task.sandbox, Account: task.account,
-    Session: task.agentSessionId, Owner: task.owner, CWD: task.cwd, Schema: task.schemaPath ?? task.schema,
+    Session: task.agentSessionId, 'Doc session': task.session, 'Result doc': task.resultDoc,
+    'Keep-alive': task.keepAlive
+      ? `${task.keepAlive.status ?? (task.keepAlive.enabled ? 'enabled' : 'disabled')} (pings=${task.keepAlive.pingCount ?? 0}${task.keepAlive.stopReason ? `, ${task.keepAlive.stopReason}` : ''})`
+      : null,
+    Owner: task.owner, CWD: task.cwd,
     PID: task.pid, Created: task.createdAt, Started: task.startedAt, Completed: task.completedAt,
     'Exit code': task.exitCode, 'Last warning': task.lastWarning, Error: task.errorMessage
   }).map(([name, value]) => `${name}: ${singleLine(value)}`);
@@ -67,51 +74,70 @@ export function renderTaskDetail(task, events = [], result) {
 
 export function renderEventLine(event, stream = process.stdout) {
   const label = singleLine(event.type);
-  const detail = event.text ?? event.message ?? event.label ?? event.reason ?? event.summary ?? event.tool
-    ?? event.warningType ?? event.sessionId ?? event.phase;
+  const route = event.roleSelection;
+  const detail = isToolEvent(event) ? event.toolCallId ?? '(no call ID)'
+    : event.reason === 'startup_timeout' ? event.message
+    : route ? [route.agent, route.account, route.reason === 'quota' ? 'quota' : 'round robin'].filter(Boolean).join(' / ')
+    : event.text ?? event.message ?? event.label ?? event.reason ?? event.summary ?? event.tool
+      ?? event.warningType ?? event.sessionId ?? event.phase;
   const prefix = [event.timestamp, event.taskId, event.run == null ? null : `#${event.run}`]
     .filter(Boolean).map(singleLine).join(' ');
   return [prefix, color(event.type === 'warning' ? 'yellow' : 'cyan', label, stream),
     detail == null ? '' : singleLine(detail)].filter(Boolean).join(' ');
 }
 
-export function renderResultOutput(result, { raw = false } = {}) {
+export function renderResultOutput(result) {
   if (!result) return '';
-  if (!raw && result.structuredOutput != null) return JSON.stringify(result.structuredOutput, null, 2);
-  return result.rawOutput ?? '';
+  if (result.rawOutput != null) return result.rawOutput;
+  if (result.resultDoc && fs.existsSync(result.resultDoc)) return fs.readFileSync(result.resultDoc, 'utf8');
+  return '';
 }
 
 export function renderRolesTable(roles) {
   if (!roles.length) return 'No roles configured.';
-  return table(['ROLE', 'AGENT', 'MODEL', 'EFFORT', 'SANDBOX', 'SCHEMA', 'DESCRIPTION'], roles.map(role =>
-    [role.name, role.agent, role.model, role.effort, role.sandbox, role.schema, role.description].map(singleLine)));
+  return table(['ROLE', 'AGENT', 'MODEL', 'EFFORT', 'SANDBOX', 'NO DELEGATION', 'DESCRIPTION'], roles.map(role =>
+    [role.name, role.agent, role.model, role.effort, role.sandbox,
+      role.noDelegation ? 'yes' : 'no', role.description].map(singleLine)));
+}
+
+export function renderSessionsTable(sessions) {
+  if (!sessions.length) return 'No sessions.';
+  return table(['SESSION ID', 'DOCS', 'CREATED', 'DIR'], sessions.map(item =>
+    [item.sessionId, String(item.docCount ?? 0), item.createdAt ?? '-', item.dir].map(singleLine)));
 }
 
 export function renderAgentsTable(agents) {
   return table(['AGENT', 'NAME', 'KIND', 'AVAILABLE', 'CAPABILITIES', 'DETAIL'], agents.map(agent => {
     const caps = agent.capabilities;
     const enabled = ['streaming', 'resume', 'multiAccount', 'quotaAware'].filter(key => caps?.[key]);
-    if (caps?.structuredOutput) enabled.push(caps.structuredOutput);
     return [agent.id, agent.displayName, agent.kind, agent.available ? 'yes' : 'no', enabled.join(', '),
       agent.available ? agent.version : agent.reason].map(singleLine);
   }));
 }
 
 export function renderAccountsTable(accountsByAgent) {
+  const agyModes = {
+    unified: 'unified (기본)',
+    isolated: 'isolated (AGY_UNIFIED_LOGIN=false)',
+    file: 'file (AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true)'
+  };
   const rows = Object.entries(accountsByAgent).flatMap(([agent, accounts]) => Object.entries(accounts)
-    .map(([alias, account]) => [agent, alias, accountHomeFor(account)].map(singleLine)));
-  return rows.length ? table(['AGENT', 'ACCOUNT', 'HOME'], rows) : 'No accounts configured.';
+    .map(([alias, account]) => [agent, alias,
+      agent === 'agy' ? fileAccountHome(account) ?? agyModes[accountAuthModeFor(agent, account)] : accountHomeFor(account)].map(singleLine)));
+  const hasAgy = rows.some(([agent]) => agent === 'agy');
+  return rows.length ? table(['AGENT', 'ACCOUNT', hasAgy ? 'HOME / AUTH MODE' : 'HOME'], rows) : 'No accounts configured.';
 }
 
 export function renderQuotaReport(summaries) {
   const percent = value => Number.isFinite(value) ? `${value.toFixed(1)}%` : '-';
+  const accountLabel = ({ account, identity }) => identity && identity !== account ? `${account} (${identity})` : account;
   return summaries.map(({ agentId, accounts, warnings }) => {
-    const rows = accounts.map(item => [item.account, item.source, percent(item.fiveHourRemaining),
+    const rows = accounts.map(item => [accountLabel(item), percent(item.fiveHourRemaining),
       percent(item.weeklyRemaining), item.runningTasks, item.pendingPicks].map(singleLine));
     const groups = accounts.flatMap(item => (item.groups ?? []).map(group =>
-      [item.account, group.name, percent(group.fiveHourRemaining), percent(group.weeklyRemaining)].map(singleLine)));
+      [accountLabel(item), group.name, percent(group.fiveHourRemaining), percent(group.weeklyRemaining)].map(singleLine)));
     return [singleLine(agentId), rows.length
-      ? table(['ACCOUNT', 'SOURCE', '5H LEFT', 'WEEKLY LEFT', 'RUNNING', 'PENDING'], rows)
+      ? table(['ACCOUNT', '5H LEFT', 'WEEKLY LEFT', 'RUNNING', 'PENDING'], rows)
       : 'No accounts available.',
       ...(groups.length ? [table(['ACCOUNT', 'MODEL GROUP', '5H LEFT', 'WEEKLY LEFT'], groups)] : []),
       ...warnings.map(warning => `Warning: ${singleLine(warning.reason ?? warning.type)}`)].join('\n');

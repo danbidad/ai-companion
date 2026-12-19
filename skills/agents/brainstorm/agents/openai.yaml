@@ -1,0 +1,6 @@
+interface:
+  display_name: "Brainstorm"
+  short_description: "아이디어를 함께 펼치고 좁혀 .brainstorm/에 방향·요구사항 기록"
+
+policy:
+  allow_implicit_invocation: false
