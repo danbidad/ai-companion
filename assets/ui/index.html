@@ -1757,9 +1757,6 @@
           : $('settings-agent-mode').value === 'native' || !$('settings-agent-mode').value
             ? '이 모드는 기존 CLI 로그인을 사용합니다. 계정 프로필을 추가하려면 ACP 또는 CLI를 선택해 주세요.'
             : '계정을 추가하려면 연결 옵션에서 프로필 환경 변수 또는 인수를 지정해 주세요.';
-      if (selectedAgent === 'agy') {
-        accountHelp.textContent = [accountHelp.textContent, agyAccountHelp].filter(Boolean).join(' ');
-      }
       accountHelp.hidden = !accountHelp.textContent;
     }
 
@@ -1870,8 +1867,6 @@
       cell.append(input);
       return input;
     }
-
-    const agyAccountHelp = '쉘을 열 때 원래 홈의 파일과 폴더(.gemini 제외)를 보조 홈에 연결합니다. Windows에서 연결 권한이 필요하면 확인창이 표시됩니다.';
 
     function accountTable(agent, edit) {
       const isAgy = selectedAgent === 'agy';
