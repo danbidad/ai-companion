@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { EVENT_TYPES } from '../../contracts.mjs';
+import { EVENT_TYPES, summarizeToolEvent } from '../../contracts.mjs';
 import { readJsonSafe } from '../../utils/fs.mjs';
 import { asOutput, checkBinaryAvailability, classifyCommonFailure, failureInfo, nativeCapabilities } from '../common.mjs';
 import { parseJsonLine, runCli } from '../cli-process.mjs';
@@ -17,9 +17,11 @@ export function parseClaudeStreamEvent(obj) {
       code: typeof obj.error === 'string' ? obj.error : obj.error.code, rawInfo: obj
     }) : null;
     for (const block of obj.message?.content ?? []) {
-      if (block.type === 'tool_use') {
+      if (block.type === 'tool_use' || block.type === 'server_tool_use') {
         const tool = block.name ?? 'tool';
-        events.push({ type: EVENT_TYPES.TOOL_START, tool, toolCallId: block.id, input: block.input }, { type: EVENT_TYPES.ACTIVITY, phase: 'running', label: tool });
+        const toolEvent = { type: EVENT_TYPES.TOOL_START, tool, toolCallId: block.id, input: block.input };
+        events.push(toolEvent, { type: EVENT_TYPES.ACTIVITY, phase: 'running',
+          label: summarizeToolEvent(toolEvent, { includeDetail: false }) });
       } else if (block.type === 'text' && typeof block.text === 'string' && block.text) {
         texts.push(block.text);
         events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text: block.text });
@@ -73,6 +75,7 @@ export function createClaudeAdapter({ command = 'claude', args: prefix = [], spa
       if (ctx.effort) args.push('--effort', ctx.effort);
       if (ctx.sandbox === 'danger') args.push('--dangerously-skip-permissions');
       else args.push('--permission-mode', ctx.sandbox === 'workspace-write' ? 'acceptEdits' : 'plan');
+      if (ctx.sessionDir && ctx.sandbox !== 'danger') args.push('--add-dir', ctx.sessionDir);
       return runCli(ctx, {
         command, args, spawnCommand, onLine: line => parseClaudeStreamEvent(parseJsonLine(line)),
         env: { ...process.env, ...(ctx.accountHome && resolveAccountEnv({ home: ctx.accountHome })), ...ctx.env }

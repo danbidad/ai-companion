@@ -1,4 +1,6 @@
-import { EVENT_TYPES, parseProgressMarker } from '../../contracts.mjs';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { EVENT_TYPES, summarizeToolEvent } from '../../contracts.mjs';
 import { runStdioRpc } from '../stdio-rpc.mjs';
 
 const writableKinds = new Set(['read', 'search', 'edit', 'move', 'think']);
@@ -77,12 +79,35 @@ export async function listAcpModels(ctx, { command, args, env, spawnCommand }) {
   return Array.isArray(result) ? result : [];
 }
 
-function permissionOutcome(sandbox, params) {
+function isInside(root, target) {
+  const relative = path.relative(root, target);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function isSessionRead(sessionDir, toolCall) {
+  const { kind, locations } = toolCall ?? {};
+  if (!sessionDir || (kind !== 'read' && kind !== 'search') || !Array.isArray(locations) || !locations.length) return false;
+  try {
+    const root = realpathSync.native(sessionDir);
+    return locations.every(location => {
+      const target = location?.path;
+      return typeof target === 'string' && path.isAbsolute(target) && isInside(sessionDir, target)
+        && isInside(root, realpathSync.native(target));
+    });
+  } catch {
+    return false;
+  }
+}
+
+function permissionOutcome({ sandbox, sessionDir }, params) {
   const kind = params.toolCall?.kind;
   const allow = sandbox === 'danger' || (sandbox === 'workspace-write' && (!kind || writableKinds.has(kind)));
-  const decision = allow ? 'allow' : 'reject';
   const options = Array.isArray(params.options) ? params.options : [];
-  const selected = options.find(option => option.kind === decision + '_once')
+  // A path-scoped exception must not grant persistent permission to the entire tool.
+  const sessionReadOnce = !allow && isSessionRead(sessionDir, params.toolCall)
+    ? options.find(option => option.kind === 'allow_once') : undefined;
+  const decision = allow ? 'allow' : 'reject';
+  const selected = sessionReadOnce ?? options.find(option => option.kind === decision + '_once')
     ?? options.find(option => option.kind === decision + '_always');
   return { outcome: selected
     ? { outcome: 'selected', optionId: selected.optionId }
@@ -91,7 +116,8 @@ function permissionOutcome(sandbox, params) {
 
 export function executeAcp(ctx, { command, args = [], env, spawnCommand, resume = true }) {
   let sessionId = ctx.sessionId ?? null;
-  let rawOutput = '';
+  const segments = [];
+  let currentSegment = '';
   let progressLine = '';
   let prompting = false;
   let promptRequest;
@@ -106,11 +132,31 @@ export function executeAcp(ctx, { command, args = [], env, spawnCommand, resume 
     emit({ type: EVENT_TYPES.ACTIVITY, phase, label });
   }
 
-  function progress(text) {
-    if (parseProgressMarker(text)) {
-      lastActivityKey = null;
-      emit({ type: EVENT_TYPES.PROGRESS_REPORT, text });
+  // Agent message chunks are fragmentary; surface each completed line as-is
+  // so the activity view shows the exact text instead of a generic label.
+  function progress(line) {
+    if (!line.trim()) return;
+    lastActivityKey = null;
+    emit({ type: EVENT_TYPES.PROGRESS_REPORT, text: line });
+  }
+
+  function flushSegment() {
+    if (progressLine) {
+      progress(progressLine);
+      progressLine = '';
     }
+    if (currentSegment) {
+      segments.push(currentSegment);
+      currentSegment = '';
+    }
+  }
+
+  function getOutput() {
+    if (currentSegment.trim()) return currentSegment;
+    for (let i = segments.length - 1; i >= 0; i--) {
+      if (segments[i].trim()) return segments[i];
+    }
+    return currentSegment || segments[segments.length - 1] || '';
   }
 
   function update(method, params) {
@@ -120,11 +166,10 @@ export function executeAcp(ctx, { command, args = [], env, spawnCommand, resume 
     const type = update.sessionUpdate;
     if (type === 'agent_message_chunk' && typeof update.content?.text === 'string') {
       const text = update.content.text;
-      rawOutput += text;
+      currentSegment += text;
       const lines = (progressLine + text).split(/\r?\n/);
       progressLine = lines.pop();
       for (const line of lines) progress(line);
-      emitActivity('running', 'Agent message');
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       const id = update.toolCallId;
       const previous = tools.get(id);
@@ -132,10 +177,12 @@ export function executeAcp(ctx, { command, args = [], env, spawnCommand, resume 
       const summary = update.title ?? previous?.summary ?? tool;
       const done = terminalToolStatus.has(update.status);
       if (!previous) {
+        flushSegment();
         lastActivityKey = null;
         emit({ type: EVENT_TYPES.TOOL_START, tool, toolCallId: id, phase: 'running', summary, input: update.rawInput });
       } else if (!done && summary !== previous.summary) {
-        emitActivity('running', id ?? 'Tool running');
+        emitActivity('running', summarizeToolEvent(
+          { tool, toolCallId: id, summary, input: update.rawInput }, { includeDetail: false }));
       }
       if (done && !previous?.done) {
         lastActivityKey = null;
@@ -149,19 +196,20 @@ export function executeAcp(ctx, { command, args = [], env, spawnCommand, resume 
         emit({ type: EVENT_TYPES.PROGRESS_REPORT, text });
       }
     } else if (type === 'agent_thought_chunk') {
+      flushSegment();
       emitActivity('planning', 'Thinking');
     }
   }
 
   return runStdioRpc(ctx, {
     command, args, env, spawnCommand,
-    getOutput: () => rawOutput, getSessionId: () => sessionId, onNotification: update,
+    getOutput, getSessionId: () => sessionId, onNotification: update,
     onRequest(method, params) {
       if (method === 'session/request_permission') {
         if (ctx.signal?.aborted || (sessionId && params.sessionId && params.sessionId !== sessionId)) {
           return { outcome: { outcome: 'cancelled' } };
         }
-        return permissionOutcome(ctx.sandbox, params);
+        return permissionOutcome(ctx, params);
       }
     },
     async onCancel(rpc) {
@@ -192,7 +240,8 @@ export function executeAcp(ctx, { command, args = [], env, spawnCommand, resume 
       prompting = true;
       promptRequest = rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: ctx.prompt }] });
       const result = await promptRequest;
-      progress(progressLine);
+      flushSegment();
+      const rawOutput = getOutput();
       if (result?.stopReason === 'cancelled' || result?.stopReason === 'refusal') {
         return { rawOutput, sessionId, exitCode: 1, failure: { message: `ACP prompt stopped: ${result.stopReason}`, rawInfo: result } };
       }

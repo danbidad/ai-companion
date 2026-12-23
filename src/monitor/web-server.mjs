@@ -171,7 +171,7 @@ function streamEvents(response, { store, homeDir, eventPollMs, clients }) {
       const current = new Map(tasks.map(task => [taskIdOf(task), JSON.stringify(task)]));
       const changes = await Promise.all(tasks.map(async task => {
         const id = taskIdOf(task);
-        return [id, await readEventChanges(store, id, homeDir, cursors.get(id))];
+        return [id, await readEventChanges(store, id, homeDir, cursors.get(id), { summarize: true })];
       }));
       if (closed) return;
       if (initial) {
@@ -380,7 +380,7 @@ export async function startWebServer({
         return json(response, 200, { cancelled, task: updated });
       }
       const [timeline, result] = await Promise.all([
-        recentEvents(taskStore, id, options),
+        recentEvents(taskStore, id, { ...options, summarize: true }),
         readOptional((taskId, opts) => taskStore.readResult(taskId, opts), id, options)
       ]);
       return json(response, 200, { task, events: timeline, result: resultForRun(task, result) });

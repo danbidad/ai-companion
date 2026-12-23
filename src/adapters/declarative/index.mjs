@@ -3,7 +3,7 @@ import { createAcpAdapter } from '../acp/index.mjs';
 import { asOutput, checkBinaryAvailability, classifyCommonFailure, failureInfo } from '../common.mjs';
 import { parseJsonLine, runCli } from '../cli-process.mjs';
 
-const variables = ['prompt', 'cwd', 'model', 'effort', 'sessionId', 'sandbox'];
+const variables = ['prompt', 'cwd', 'model', 'effort', 'sessionId', 'sessionDir', 'sandbox'];
 const template = /\{\{\s*(\w+)\s*\}\}/g;
 
 function getField(value, field) {

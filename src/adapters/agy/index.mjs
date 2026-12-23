@@ -4,6 +4,10 @@ import { parseJsonLine, runCli } from '../cli-process.mjs';
 import { buildAgyExecutionEnv, createAgyQuotaProvider, resolveAgyAccountEnv, resolveAgyAccountUnset } from './quota.mjs';
 
 const parserStates = new WeakMap();
+const nonToolStepTypes = new Set([
+  'agent_response', 'user_input', 'system_message', 'checkpoint', 'finish',
+  'thinking', 'thought', 'reasoning'
+]);
 
 function getParserState(stateOrTools) {
   if (stateOrTools && typeof stateOrTools === 'object' && !(stateOrTools instanceof Set)
@@ -35,14 +39,36 @@ function looksLikeStructuredJson(text) {
   }
 }
 
+function emitResponseLines(state, key, events, buffered) {
+  for (const line of buffered.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    state.lastActivityKey = null;
+    events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text: line });
+  }
+}
+
 function flushResponseBuffer(state, key, events) {
   const buffered = state.responseBuffers.get(key);
   state.responseBuffers.delete(key);
   if (typeof buffered !== 'string') return;
   const cleaned = buffered.trim();
   if (!cleaned || looksLikeStructuredJson(cleaned)) return;
-  state.lastActivityKey = null;
-  events.push({ type: EVENT_TYPES.PROGRESS_REPORT, text: cleaned });
+  emitResponseLines(state, key, events, buffered);
+}
+
+// Streamed agent_response deltas are fragments: emit each completed line as
+// it arrives (instead of a generic activity label) and keep the remainder
+// buffered. JSON-looking output is held back so the flush-time structured
+// JSON check still applies to the whole response.
+function emitBufferedResponseLines(state, key, events) {
+  const buffered = state.responseBuffers.get(key);
+  if (typeof buffered !== 'string' || !buffered) return;
+  const head = buffered.replace(/^\s+/, '');
+  if (head.startsWith('{') || /^\[\s*[{["\d-]/.test(head)) return;
+  const lines = buffered.split(/\r?\n/);
+  const rest = lines.pop() ?? '';
+  state.responseBuffers.set(key, rest);
+  emitResponseLines(state, key, events, lines.join('\n'));
 }
 
 function flushOtherResponseBuffers(state, keepKey, events) {
@@ -80,17 +106,21 @@ export function parseAgyStreamEvent(obj, stateOrTools = new Set()) {
   } else if (type === 'step_update' && step) {
     const key = `${sessionId ?? ''}:${step.step_index ?? ''}`;
     if (step.step_type !== 'agent_response') flushOtherResponseBuffers(state, null, events);
-    if (step.step_type === 'tool') {
-      const tool = step.tool_name ?? step.tool_info?.name ?? 'tool';
+    if (step.step_type === 'tool' || step.step_type === 'subagent'
+      || (!nonToolStepTypes.has(step.step_type) && (step.tool_name || step.tool_info || step.subagent_info))) {
+      const tool = step.tool_name ?? step.tool_info?.name ?? step.step_type ?? 'tool';
       const toolCallId = step.step_index == null ? undefined : key;
-      const input = step.tool_info?.input ?? step.tool_info?.parameters;
+      const input = step.tool_info?.input ?? step.tool_info?.parameters ?? step.subagent_info;
       if (!activeTools.has(key)) {
         state.lastActivityKey = null;
         events.push({ type: EVENT_TYPES.TOOL_START, tool, toolCallId, input });
       }
       if (step.state === 'DONE') {
         state.lastActivityKey = null;
-        events.push({ type: EVENT_TYPES.TOOL_END, tool, toolCallId, input, ok: !(step.tool_info?.error || step.error) });
+        events.push({
+          type: EVENT_TYPES.TOOL_END, tool, toolCallId, input,
+          ok: !(step.tool_info?.error || step.subagent_info?.error || step.error)
+        });
         activeTools.delete(key);
       } else {
         activeTools.add(key);
@@ -103,7 +133,7 @@ export function parseAgyStreamEvent(obj, stateOrTools = new Set()) {
       if (delta) parsed.text = delta;
       if (step.state === 'ACTIVE') {
         if (delta) state.responseBuffers.set(key, (state.responseBuffers.get(key) ?? '') + delta);
-        emitActivityOnce(state, 'running', 'Agent message', events);
+        emitBufferedResponseLines(state, key, events);
       } else if (step.state === 'DONE') {
         if (delta && !looksLikeStructuredJson(delta)) {
           state.responseBuffers.set(key, (state.responseBuffers.get(key) ?? '') + delta);
@@ -186,6 +216,7 @@ export function createAgyAdapter({ command = 'agy', args: prefix = [], spawnComm
       if (ctx.effort) args.push('--effort', ctx.effort);
       if (ctx.sandbox === 'danger') args.push('--dangerously-skip-permissions');
       else args.push('--mode', ctx.sandbox === 'workspace-write' ? 'accept-edits' : 'plan');
+      if (ctx.sessionDir && ctx.sandbox !== 'danger') args.push('--add-dir', ctx.sessionDir);
       const state = createAgyStreamState();
       return runCli(ctx, {
         command, args, input: ctx.prompt, spawnCommand,

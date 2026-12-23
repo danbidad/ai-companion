@@ -1,4 +1,6 @@
-import { DEFAULT_AGY_AUTH_MODE, detectCurrentAgyAuthMode, normalizeAgyAuthMode } from '../adapters/agy/quota.mjs';
+import {
+  agyModelQuotaGroup, agyQuotaForGroup, DEFAULT_AGY_AUTH_MODE, detectCurrentAgyAuthMode, normalizeAgyAuthMode
+} from '../adapters/agy/quota.mjs';
 import { agyOriginalHome, fileAccountHome, ORIGINAL_HOME_ENV } from '../adapters/agy/home.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +21,17 @@ const timeOf = value => {
   const time = Date.parse(value);
   return Number.isFinite(time) ? time : null;
 };
+
+export function resolveWeeklyPercentPerFull5h(agentId, model, agentConfig) {
+  const configured = agentConfig?.weeklyPercentPerFull5h;
+  const valid = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  if (valid(configured)) return configured;
+  const group = agentId === 'agy' ? agyModelQuotaGroup(model) : null;
+  if (group && configured && typeof configured === 'object' && !Array.isArray(configured)
+      && valid(configured[group])) return configured[group];
+  if (agentId === 'agy') return group === 'claude' ? 50 : 25;
+  return agentId === 'command-code' ? 50 : 100 / 7;
+}
 
 export function accountHomeFor(account) {
   return typeof account === 'string' ? account : account?.home ?? null;
@@ -261,6 +274,7 @@ function startedRuns(task) {
       return [{ taskId: task.taskId, runNumber: run.run, started,
         latestAttempt: attempt === run,
         agentId: attempt.agent ?? task.agent, account,
+        model: attempt.model ?? (current && attempt === run ? task.model : null),
         cost: attempt.quotaCost5h ?? task.quotaCost5h, role: task.role }];
     });
   });
@@ -277,7 +291,7 @@ function quotaRefreshAfter(runs, agentId, accounts, now) {
   return latest;
 }
 
-function quotaItem(usage, now, committed, cost, weeklyFactor, profile, requireRemainingQuota) {
+function quotaItem(usage, now, committed, cost, weeklyFactor, profile, requireRemainingQuota, requireObservedQuota) {
   const fiveHourResetMs = timeOf(usage.fiveHourReset);
   const weeklyResetMs = timeOf(usage.weeklyReset);
   const fiveHourRemaining = fiveHourResetMs !== null && fiveHourResetMs <= now ? 100 : percent(usage.fiveHourRemaining);
@@ -285,7 +299,8 @@ function quotaItem(usage, now, committed, cost, weeklyFactor, profile, requireRe
   const minFiveHourQuota = profile?.minFiveHourQuota ?? 0;
   const minWeeklyQuota = profile?.minWeeklyQuota ?? 0;
   const budget = (remaining, observed, minimum) =>
-    minimum > 0 && (usage.source === 'unknown' || !Number.isFinite(observed)) ? null : remaining - minimum;
+    (requireObservedQuota || minimum > 0) && (usage.source === 'unknown' || !Number.isFinite(observed))
+      ? null : remaining - minimum;
   const fiveHourBudget = budget(fiveHourRemaining, usage.fiveHourRemaining, minFiveHourQuota);
   const weeklyBudget = budget(weeklyRemaining, usage.weeklyRemaining, minWeeklyQuota);
   const fiveHourNeeded = committed + cost;
@@ -333,7 +348,7 @@ function exhausted(items, now = Date.now()) {
 }
 
 async function route({
-  agentId, adapter, accounts, pool, exclude, excludeOrchestrator, quotaCost5h,
+  agentId, model, adapter, accounts, pool, exclude, excludeOrchestrator, quotaCost5h,
   config = {}, homeDir = resolveHomeDir(), dryRun = false, now = Date.now, requireRemainingQuota = false,
   readServerUsage, acquireLock = acquirePidLock, taskId, runNumber, skipAccounts, reassigning = false, env = process.env,
   allowExclusive = false
@@ -354,11 +369,14 @@ async function route({
   }
 
   const quota = adapter?.quotaProvider;
+  const quotaGroup = !summary && agentId === 'agy' ? agyModelQuotaGroup(model) : null;
+  const modelScoped = quotaGroup !== null;
+  const sharesQuota = entry => !modelScoped || !entry.model || agyModelQuotaGroup(entry.model) === quotaGroup;
   const hasServerReader = quota && (readServerUsage ?? quota.readServerUsageAsync);
   const cost = nonnegative(quotaCost5h, nonnegative(agentConfig.defaultQuotaCost5h, 10));
   const taskCost = (value, role) => nonnegative(value, nonnegative(config.roles?.[role]?.quotaCost5h,
     nonnegative(agentConfig.defaultQuotaCost5h, 10)));
-  const weeklyFactor = nonnegative(agentConfig.weeklyPercentPerFull5h, 15) / 100;
+  const weeklyFactor = resolveWeeklyPercentPerFull5h(agentId, model, agentConfig) / 100;
   const picksFile = path.join(homeDir, 'cache', 'recent-picks.json');
   let release;
   try {
@@ -399,15 +417,17 @@ async function route({
         && !isCurrent(pick.taskId, pick.runNumber));
       const details = { account, runningTasks: otherTasks.length, pendingPicks: pending.length };
       const profile = accounts[account];
-      if (!quota && !hasQuotaReserve(profile)) return { ...details, source: 'round_robin' };
-      const usage = rows[index] ?? { source: 'unknown' };
+      if (!quota && !modelScoped && !hasQuotaReserve(profile)) return { ...details, source: 'round_robin' };
+      const row = rows[index] ?? { source: 'unknown' };
+      const usage = modelScoped ? agyQuotaForGroup(row, quotaGroup) : row;
       if (summary && quota && adapter.capabilities?.multiAccount === false) return { ...usage, ...details };
-      const committed = otherTasks.filter(task => !startedKeys.has(runKey(task.taskId, task.runCount)))
+      const committed = otherTasks.filter(task => sharesQuota(task) && !startedKeys.has(runKey(task.taskId, task.runCount)))
         .reduce((sum, task) => sum + taskCost(task.quotaCost5h, task.role), 0)
-        + started.filter(run => run.account === account && !isCurrent(run.taskId, run.runNumber)).reduce((sum, run) =>
+        + started.filter(run => run.account === account && !isCurrent(run.taskId, run.runNumber) && sharesQuota(run)).reduce((sum, run) =>
           sum + taskCost(run.cost, run.role) * Math.min(1, 1 - (time - run.started) / estimateDecayMs), 0)
-        + pending.reduce((sum, pick) => sum + nonnegative(pick.quotaCost5h, cost), 0);
-      return { ...quotaItem(usage, time, committed, summary ? 0 : cost, weeklyFactor, profile, requireRemainingQuota), ...details };
+        + pending.filter(sharesQuota).reduce((sum, pick) => sum + nonnegative(pick.quotaCost5h, cost), 0);
+      return { ...quotaItem(usage, time, committed, summary ? 0 : cost, weeklyFactor, profile,
+        requireRemainingQuota || modelScoped, modelScoped), ...details };
     });
     if (summary) {
       await Promise.all(items.map(async item => {
@@ -437,7 +457,7 @@ async function route({
     if (!dryRun && !assigned) {
       const previous = recent.findIndex(pick => isCurrent(pick.taskId, pick.runNumber));
       if (previous >= 0) recent.splice(previous, 1);
-      recent.push({ agentId, account: picked.account, time, quotaCost5h: cost, taskId, runNumber,
+      recent.push({ agentId, model, account: picked.account, time, quotaCost5h: cost, taskId, runNumber,
         ...(reassigning ? { reassigning } : {}) });
       atomicWriteJsonSync(picksFile, recent, { compact: true, mode: 0o600 });
     }

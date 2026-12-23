@@ -98,7 +98,7 @@ export function renderTuiFrame({
       const remaining = Math.max(0, height - lines.length);
       const recent = remaining ? events.slice(-remaining) : [];
       lines.push(...recent.map(event =>
-        `${event.timestamp ?? '—'}  ${event.type ?? '—'}  ${event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? event.toolCallId ?? ''}`));
+        `${event.timestamp ?? '—'}  ${event.type ?? '—'}  ${event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? ([event.tool, event.toolCallId].filter(Boolean).join(' ') || '')}`));
       if (events.length === 0) lines.push('이벤트가 아직 없습니다.');
     }
   }

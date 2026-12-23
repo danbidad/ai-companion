@@ -4,9 +4,19 @@ import { runStdioRpc } from '../stdio-rpc.mjs';
 
 const toolTypes = new Set([
   'commandExecution', 'fileChange', 'mcpToolCall', 'dynamicToolCall',
-  'collabToolCall', 'collabAgentToolCall', 'webSearch', 'imageView', 'imageGeneration'
+  'collabToolCall', 'collabAgentToolCall', 'subAgentActivity',
+  'webSearch', 'imageView', 'imageGeneration'
 ]);
+const subagentToolTypes = new Set(['collabToolCall', 'collabAgentToolCall', 'subAgentActivity']);
 const ignoredActivityTypes = new Set(['userMessage', 'agentMessage']);
+
+function subagentInput(item) {
+  const input = {};
+  for (const key of ['kind', 'tool', 'title', 'description', 'name', 'model', 'reasoningEffort', 'agentPath', 'agentThreadId', 'receiverThreadIds', 'prompt']) {
+    if (item[key] != null) input[key] = item[key];
+  }
+  return Object.keys(input).length ? input : undefined;
+}
 
 export function executeCodex(ctx, { command = 'codex', spawnCommand } = {}) {
   let sessionId = ctx.sessionId ?? null;
@@ -55,18 +65,19 @@ export function executeCodex(ctx, { command = 'codex', spawnCommand } = {}) {
     }
     const item = params.item;
     if (!item || !['item/started', 'item/completed'].includes(method)) return;
-    const summary = item.command ?? item.tool ?? item.name ?? item.query ?? item.path ?? item.type;
+    const summary = item.command ?? item.tool ?? item.name ?? item.query ?? item.path ?? item.agentPath ?? item.type;
+    const input = subagentToolTypes.has(item.type) ? subagentInput(item) : undefined;
     if (method === 'item/started') {
       const phase = item.type === 'fileChange' ? 'editing' : item.type === 'reasoning' ? 'planning' : 'running';
       if (toolTypes.has(item.type)) {
-        emit({ type: EVENT_TYPES.TOOL_START, tool: item.type, toolCallId: item.id, phase, summary });
+        emit({ type: EVENT_TYPES.TOOL_START, tool: item.type, toolCallId: item.id, phase, summary, ...(input && { input }) });
       } else if (!ignoredActivityTypes.has(item.type)) {
         emit({ type: EVENT_TYPES.ACTIVITY, phase, label: summary });
       }
     } else if (toolTypes.has(item.type)) {
       const ok = !['failed', 'declined', 'interrupted', 'cancelled'].includes(item.status)
         && (item.exitCode ?? 0) === 0 && item.success !== false && !item.error;
-      emit({ type: EVENT_TYPES.TOOL_END, tool: item.type, toolCallId: item.id, summary, ok });
+      emit({ type: EVENT_TYPES.TOOL_END, tool: item.type, toolCallId: item.id, summary, ...(input && { input }), ok });
     } else if (item.type === 'agentMessage' && typeof item.text === 'string') {
       if (item.phase === 'final_answer') final = item.text;
       else if (item.phase || parseProgressMarker(item.text)) {
@@ -81,7 +92,10 @@ export function executeCodex(ctx, { command = 'codex', spawnCommand } = {}) {
   const sandbox = ctx.sandbox === 'danger' ? 'danger-full-access' : ctx.sandbox ?? 'read-only';
   const sandboxPolicy = {
     'read-only': { type: 'readOnly' },
-    'workspace-write': { type: 'workspaceWrite', writableRoots: [ctx.cwd] },
+    'workspace-write': {
+      type: 'workspaceWrite',
+      writableRoots: ctx.sessionDir ? [ctx.cwd, ctx.sessionDir] : [ctx.cwd]
+    },
     'danger-full-access': { type: 'dangerFullAccess' }
   }[sandbox];
   const executionParams = { cwd: ctx.cwd, model: ctx.model ?? null, approvalPolicy: 'never', sandbox };

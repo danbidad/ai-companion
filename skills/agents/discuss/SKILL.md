@@ -5,13 +5,13 @@ description: (사용자만 실행) 논의할 항목이 많을 때 항목별 설�
 
 # 논의 파일
 
-호출: Codex는 `$discuss`, Gemini(Antigravity)는 `/discuss`. 인자는 `[new|continue] [논의할 내용]`이다. 프로젝트 루트는 현재 작업 폴더와 프로젝트 지침으로 확인한다.
+호출: Codex는 `$discuss`, Gemini(Antigravity)·Claude Code는 `/discuss`. 인자는 `[new|continue] [논의할 내용]`이다. 프로젝트 루트는 현재 작업 폴더(Claude Code는 `$CLAUDE_PROJECT_DIR`)와 프로젝트 지침으로 확인한다.
 
 항목이 많은 논의를 채팅 대신 파일 하나로 진행한다. 사용자는 IDE(WebStorm)에서 파일을 열고 원하는 항목의 `✏️` 줄에 입력하고, 에이전트는 새 입력만 스크립트로 뽑아 답하고 스크립트로 끼워 넣는다. 파일 전체를 읽거나 다시 쓰지 않는 것이 핵심이다.
 
 스크립트: 이 스킬 폴더의 `discuss.py` (`python -X utf8 "<스킬 폴더>/discuss.py" <명령> "<파일>"`).
 
-Windows PowerShell 5.1은 파이프로 넘기는 문자열을 UTF-8로 보내지 않아 한글이 깨진다. `apply`에 답 묶음을 파이프로 넘길 때는 같은 명령 안에서 먼저 `$OutputEncoding = New-Object Text.UTF8Encoding $false`를 설정한다.
+Windows PowerShell 5.1 셸에서는 파이프로 넘기는 문자열을 UTF-8로 보내지 않아 한글이 깨지므로, `apply`에 답 묶음을 파이프로 넘길 때 같은 명령 안에서 먼저 `$OutputEncoding = New-Object Text.UTF8Encoding $false`를 설정한다(Git Bash/POSIX 셸에서는 불필요).
 
 ## 파일 형식
 

@@ -141,11 +141,12 @@ test('runKeepAliveDaemon preserves schema/options, refreshes cache while worker 
 
   assert.equal(daemonOutcome.started, true);
   assert.equal(daemonOutcome.stopReason, 'session_idle');
-  assert.equal(adapterCalls.length, 2, '1 original run + 1 keep-alive ping');
-  assert.match(adapterCalls[1].prompt, /^\[keep-alive\]/);
-  assert.equal(adapterCalls[1].sessionId, 'arch-native-session');
-  assert.equal(adapterCalls[1].model, adapterCalls[0].model);
-  assert.equal(adapterCalls[1].effort, adapterCalls[0].effort);
+  const mainAndPingCalls = adapterCalls.filter(call => !call.prompt.startsWith('[startup-probe]'));
+  assert.equal(mainAndPingCalls.length, 2, '1 original run + 1 keep-alive ping');
+  assert.match(mainAndPingCalls[1].prompt, /^\[keep-alive\]/);
+  assert.equal(mainAndPingCalls[1].sessionId, 'arch-native-session');
+  assert.equal(mainAndPingCalls[1].model, mainAndPingCalls[0].model);
+  assert.equal(mainAndPingCalls[1].effort, mainAndPingCalls[0].effort);
 
   // Original result.json and runCount must remain completely untouched by the ping.
   const afterMeta = readTask(archTask.taskId, { homeDir });

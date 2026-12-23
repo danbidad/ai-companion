@@ -8,6 +8,7 @@ import test from 'node:test';
 import { APP_NAME, APP_VERSION, EVENT_TYPES, TASK_STATUS } from '../src/contracts.mjs';
 import { loadConfig } from '../src/core/config.mjs';
 import { createMcpServer } from '../src/mcp/server.mjs';
+import { recentEvents } from '../src/monitor/data.mjs';
 import { browserLaunchCommand, startWebServer } from '../src/monitor/web-server.mjs';
 import { renderTuiFrame } from '../src/monitor/tui.mjs';
 
@@ -990,4 +991,26 @@ test('POST /api/agents/open-shell launches an account shell with resolved enviro
     body: JSON.stringify({ agent: 'command-code', alias: 'work', authMode: 'isolated' })
   });
   assert.equal(unsupported.status, 400);
+});
+
+// Contract: event lists hide tool details by default (CLI/MCP), while the web
+// dashboard opts in to a one-line summary naming the tool and any subagent details.
+test('recentEvents adds tool summaries only when the dashboard opts in', async () => {
+  const events = [
+    { type: EVENT_TYPES.TOOL_START, taskId: 'tsk_1', timestamp: startedAt, run: 1,
+      tool: 'invoke_subagent', toolCallId: 'agy-session:17',
+      input: { subagents: [{ type_name: 'research', role: 'Core Researcher' }] } },
+    { type: EVENT_TYPES.PROGRESS_REPORT, taskId: 'tsk_1', timestamp: startedAt, run: 1, text: '조사 중' }
+  ];
+  const store = { readEvents: async () => ({ events }) };
+
+  const plain = await recentEvents(store, 'tsk_1', { homeDir: HOME_DIR });
+  assert.equal(plain[0].tool, 'invoke_subagent');
+  assert.equal(plain[0].summary, undefined);
+  assert.equal(Object.hasOwn(plain[0], 'input'), false);
+
+  const summarized = await recentEvents(store, 'tsk_1', { homeDir: HOME_DIR, summarize: true });
+  assert.equal(summarized[0].summary, 'invoke_subagent · research · Core Researcher');
+  assert.equal(Object.hasOwn(summarized[0], 'input'), false, 'raw tool input is never exposed');
+  assert.equal(summarized[1].text, '조사 중');
 });

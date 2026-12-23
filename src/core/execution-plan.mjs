@@ -62,6 +62,7 @@ async function checkAgentUsable({
     try {
       const accountSelection = await selectAccountFn({
         agentId,
+        model: plan.model,
         adapter,
         accounts: { [plan.account]: accounts[plan.account] },
         quotaCost5h: plan.quotaCost5h,
@@ -83,6 +84,7 @@ async function checkAgentUsable({
   try {
     const accountSelection = await selectAccountFn({
       agentId,
+      model: plan.model,
       adapter,
       accounts,
       pool: plan.pool,
@@ -188,6 +190,18 @@ function orderedCandidatePlans(config, overrides, plan) {
   return candidates;
 }
 
+function isTaskAccountPinned(config, task) {
+  if (task.accountPinned === true) return true;
+  if (task.accountPinned === false) return false;
+  const roleConfig = task.role != null ? config.roles?.[task.role] : null;
+  if (!roleConfig) return false;
+  if (task.roleSelection?.candidateId && task.roleSelection.candidateId !== 'main') {
+    const candidate = roleConfig.candidates?.find(entry => entry.id === task.roleSelection.candidateId);
+    return Boolean(candidate?.account);
+  }
+  return task.agent === roleConfig.agent && Boolean(roleConfig.account);
+}
+
 export async function resolveStartupReplacement({ config, registry, homeDir, task, tried, signal }) {
   const { taskId, runCount: runNumber, agent, role } = task;
   const reserve = options => {
@@ -196,13 +210,13 @@ export async function resolveStartupReplacement({ config, registry, homeDir, tas
       skipAccounts: tried.get(options.agentId), requireRemainingQuota: true });
   };
   const adapter = registry.get(agent);
-  if (adapter?.capabilities?.multiAccount) {
+  if (!isTaskAccountPinned(config, task) && adapter?.capabilities?.multiAccount) {
     const accounts = resolveEffectiveAccounts({ agentId: agent, adapter, config });
     if (hasAccountProfiles(config, agent, accounts)) {
       try {
-        const { pool, exclude, excludeOrchestrator, quotaCost5h } = task;
+        const { model, pool, exclude, excludeOrchestrator, quotaCost5h } = task;
         return await reserve({ agentId: agent, adapter, config, homeDir, accounts,
-          pool, exclude, excludeOrchestrator, quotaCost5h });
+          model, pool, exclude, excludeOrchestrator, quotaCost5h });
       } catch (error) {
         if (!/^No available accounts\./.test(error.message)) throw error;
       }

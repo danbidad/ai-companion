@@ -75,7 +75,8 @@ export function renderTaskDetail(task, events = [], result) {
 export function renderEventLine(event, stream = process.stdout) {
   const label = singleLine(event.type);
   const route = event.roleSelection;
-  const detail = isToolEvent(event) ? event.toolCallId ?? '(no call ID)'
+  const detail = isToolEvent(event)
+    ? [event.tool, event.toolCallId ?? '(no call ID)'].filter(Boolean).join(' ')
     : event.reason === 'startup_timeout' ? event.message
     : route ? [route.agent, route.account, route.reason === 'quota' ? 'quota' : 'round robin'].filter(Boolean).join(' / ')
     : event.text ?? event.message ?? event.label ?? event.reason ?? event.summary ?? event.tool

@@ -16,8 +16,9 @@ export const optionDocs = {
   role: 'Role preset from roles.json that supplies agent, model, effort, sandbox, and instructions. List with: aic roles.',
   model: 'Model name passed to the agent (required unless provided by --role; no default).',
   effort: `Reasoning effort: ${VALID_EFFORTS.join(', ')} (required unless provided by --role; no default).`,
-  'prompt-file': 'Read the prompt from a file instead of positional text. Stdin is used when neither is given.',
-  detach: 'Start the task in a background worker, print the task ID, and return immediately. Follow up with aic watch.',
+  prompt: 'Pass the prompt as one quoted string. Use --prompt="-text" for text starting with a dash.',
+  'prompt-file': 'Read the prompt from a UTF-8 file.',
+  detach: 'Start a background worker and return the task ID and account once assignment is resolved. Follow up with aic watch.',
   cwd: 'Working directory for the agent (default: current directory, or the role/config cwd).',
   sandbox: `Sandbox mode: ${SANDBOX_MODES.join(', ')} (required unless provided by --role; no default). Mutually exclusive with --write/--danger.`,
   write: 'Shortcut for --sandbox workspace-write (agent may edit files in the working directory).',
@@ -75,22 +76,23 @@ export const commandDocs = {
     details: [
       'Sends a prompt to an agent (Codex, Claude Code, Antigravity, ACP agents, or custom adapters).',
       'Without --detach the command blocks, streams progress to stderr, prints the final result to stdout,',
-      'and exits with the agent\'s exit code. With --detach it prints the task ID and the watch commands to use next.',
+      'and exits with the agent\'s exit code. With --detach it waits for account assignment and prints the task ID, account, and watch commands.',
       'Settings resolve in this order: explicit option > role. agent, model, effort, and sandbox are all required (no defaults); missing values fail immediately.',
-      'Prompt source order: positional text > --prompt-file > stdin. Put text starting with "-" after "--".'
+      'Use --prompt (-p) for inline text. Use only one prompt source when passing --prompt.',
+      'Without --prompt, the prompt source order is positional text > --prompt-file > stdin.'
     ],
     options: {
-      json: 'Print JSON. Blocking: { task, result }. With --detach: { taskId, pid, agent, ..., watchCommand }.'
+      json: 'Print JSON. Blocking: { task, result }. With --detach: { taskId, pid, agent, account, ..., watchCommand }.'
     },
     examples: [
-      ['aic run -a codex -m gpt-6.2-sol -e medium --sandbox read-only "Summarize the entry points"', 'Direct run with all 4 required options'],
-      ['aic run -r explore "Find where config files are loaded"', 'Use a role preset (see aic roles)'],
-      ['aic run -d --json -r implement "Add input validation to the parser"', 'Background task; parse taskId from JSON'],
+      ['aic run -a codex -m gpt-6.2-sol -e medium --sandbox read-only --prompt "Summarize the entry points"', 'Direct run with all 4 required options'],
+      ['aic run -r explore -p "Find where config files are loaded"', 'Use a role preset (see aic roles)'],
+      ['aic run -d --json -r implement -p "Add input validation to the parser"', 'Background task; parse taskId from JSON'],
       ['aic run -r hard -e high -f prompt.md', 'Use a role preset and override effort'],
-      ['git diff | aic run -r explore "Review this diff"', 'Prompt from stdin plus text'],
-      ['aic run --dry-run --json -r implement "x"', 'Preview the resolved plan and account without running'],
-      ['aic run -r hard --pool worker-a,worker-b --exclude-orchestrator "..."', 'Restrict account selection'],
-      ['aic run -r explore -- "--literal text starting with dashes"', 'Pass option-like prompt text']
+      ['git diff | aic run -r explore', 'Read the prompt from stdin'],
+      ['aic run --dry-run --json -r implement -p "x"', 'Preview the resolved plan and account without running'],
+      ['aic run -r hard --pool worker-a,worker-b --exclude-orchestrator -p "..."', 'Restrict account selection'],
+      ['aic run -r explore --prompt="--literal text starting with dashes"', 'Pass option-like prompt text']
     ],
     related: ['resume', 'watch', 'result', 'roles', 'agents', 'sandbox', 'reports', 'accounts-routing'],
     keywords: ['start', 'delegate', 'task', 'prompt', 'execute', 'spawn', 'background', 'detach', 'worker', 'subagent',
@@ -107,6 +109,7 @@ export const commandDocs = {
     ],
     examples: [
       ['aic resume TASK_ID', 'Continue in the same session'],
+      ['aic resume TASK_ID -p "Review the previous result"', 'Send a follow-up prompt'],
       ['aic resume -d TASK_ID', 'Continue in the background'],
       ['aic resume TASK_ID -m gpt-6.2-sol -e high', 'Resume with a stronger model']
     ],
@@ -330,11 +333,11 @@ export const topics = {
     keywords: ['how', 'recipe', 'example', 'cookbook', 'usage', 'quickstart', '예제', '방법', '사용 예'],
     body: [
       'Delegate one task and wait for the answer:',
-      '  aic run -r explore "Explain how authentication works"',
+      '  aic run -r explore -p "Explain how authentication works"',
       '',
       'Run tasks in parallel and collect results (orchestrator pattern):',
-      '  aic run -d --json -r explore "Investigate A"        # -> taskId ID1',
-      '  aic run -d --json -r hard "Review B" # -> taskId ID2',
+      '  aic run -d --json -r explore -p "Investigate A"  # -> taskId ID1',
+      '  aic run -d --json -r hard -p "Review B"          # -> taskId ID2',
       '  aic watch ID1 ID2 --wake-on-alert --json            # returns on first finish/alert',
       '  aic result ID1                                      # read finished output',
       '  aic watch ID2 --wake-on-alert --json                # keep waiting on the rest',
@@ -343,13 +346,13 @@ export const topics = {
       '  aic resume ID1',
       '',
       'Let an agent edit files:',
-      '  aic run -a codex -m gpt-6.2-sol -e medium --write "Rename foo to bar across src/"',
+      '  aic run -a codex -m gpt-6.2-sol -e medium --write -p "Rename foo to bar across src/"',
       '',
       'Get structured JSON output:',
-      '  aic run -r implement --doc report.md "..." && aic result ID --json',
+      '  aic run -r implement --doc report.md -p "..." && aic result ID --json',
       '',
       'Check what would run without running it:',
-      '  aic run --dry-run --json -r implement "..."',
+      '  aic run --dry-run --json -r implement -p "..."',
       '',
       'Find a task and inspect it:',
       '  aic ps --running ; aic show ID ; aic logs -f ID',
@@ -460,7 +463,7 @@ export const topics = {
       '             text|json|ndjson, outputField, sessionIdField, promptViaStdin, sandboxModes',
       '  <id>.json  type "acp": command, args, resume - any Agent Client Protocol stdio agent',
       '  <id>.mjs   JavaScript plugin exporting an adapter object or factory (runs in-process; trust it)',
-      'Test a new adapter: aic run -a <id> -m <model> -e none --sandbox read-only --no-protocol "ping". Full examples are in README.md.'
+      'Test a new adapter: aic run -a <id> -m <model> -e none --sandbox read-only --no-protocol -p "ping". Full examples are in README.md.'
     ]
   },
   'mcp-tools': {
@@ -544,8 +547,8 @@ function renderOverview() {
     lines.push('');
   }
   lines.push('Common tasks:', ...columns([
-    ['Delegate and wait', 'aic run -r <role> "prompt"'],
-    ['Delegate in background', 'aic run -d --json -r <role> "prompt"'],
+    ['Delegate and wait', 'aic run -r <role> -p "prompt"'],
+    ['Delegate in background', 'aic run -d --json -r <role> -p "prompt"'],
     ['Wait for background tasks', 'aic watch <id...> --wake-on-alert --json'],
     ['Read the answer', 'aic result <id>'],
     ['Continue a task', 'aic resume <id>'],

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
-import { EVENT_TYPES, TASK_STATUS, makeEvent, parseProgressMarker } from '../contracts.mjs';
+import { EVENT_TYPES, TASK_STATUS, makeEvent, parseProgressMarker, summarizeToolEvent } from '../contracts.mjs';
 import { atomicWriteJsonSync, atomicWriteTextSync, ensureDirSync, readJsonSafe, unlinkIfPresent } from '../utils/fs.mjs';
 import { acquirePidLockSync } from '../utils/lock.mjs';
 import { getProcessCreationTime, isProcessAlive, isSameProcessAlive, matchesCreationTime } from '../utils/process.mjs';
@@ -161,7 +161,8 @@ function eventPatch(event, meta) {
     case EVENT_TYPES.TOOL_START:
       return {
         phase: event.phase ?? 'running',
-        lastMessage: meta.lastMessage ?? event.toolCallId ?? null
+        // Card label: tool name (plus subagent title/model when present), never a bare call ID.
+        lastMessage: summarizeToolEvent(event, { includeDetail: false }) || meta.lastMessage || event.toolCallId || null
       };
     case EVENT_TYPES.ACTIVITY: {
       const label = event.label ?? event.message;

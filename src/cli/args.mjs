@@ -3,8 +3,8 @@ import { TASK_STATUS } from '../contracts.mjs';
 const executionOptions = 'agent role model effort detach cwd sandbox write danger account pool exclude exclude-orchestrator no-protocol session doc doc-only keep-alive keep-alive-interval-ms keep-alive-idle-ms json';
 
 export const commands = {
-  run: ['[prompt...]', `${executionOptions} prompt-file owner dry-run`, 'Start an agent task (blocking, or background with -d).', 0, Infinity],
-  resume: ['<taskId> [prompt...]', `${executionOptions} prompt-file`, 'Continue an existing task, optionally with a follow-up prompt.', 1, Infinity],
+  run: ['[prompt...]', `${executionOptions} prompt prompt-file owner dry-run`, 'Start an agent task (blocking, or background with -d).', 0, Infinity],
+  resume: ['<taskId> [prompt...]', `${executionOptions} prompt prompt-file`, 'Continue an existing task, optionally with a follow-up prompt.', 1, Infinity],
   session: ['<list|path> [id]', 'cwd limit json', 'Inspect per-session document workspaces auto-created by --doc.', 1, 2],
   keepalive: ['<status|stop> <taskId>', 'reason json', 'Inspect or stop automatic cache keep-alive for a task.', 2, 2],
   ps: ['', 'running all status agent role account cwd owner days query limit json', 'List tasks with date and search filters.', 0, 0],
@@ -86,7 +86,7 @@ function unknownOptionMessage(flag, command, allowed) {
 
 export const optionSpecs = {
   agent: ['a', 'id'], role: ['r', 'name'], model: ['m', 'name'], effort: ['e', 'level'],
-  'prompt-file': ['f', 'path'], detach: ['d'], cwd: ['C', 'dir'], port: ['p', 'number'],
+  prompt: ['p', 'text'], 'prompt-file': ['f', 'path'], detach: ['d'], cwd: ['C', 'dir'], port: ['p', 'number'],
   help: ['h'], version: ['v'], sandbox: ['', 'mode'], write: [], danger: [],
   account: ['', 'alias'], pool: ['', 'a,b'], exclude: ['', 'a,b'], 'exclude-orchestrator': [], 'no-protocol': [],
   session: ['', 'id'], doc: ['', 'name'], 'doc-only': [],
@@ -98,7 +98,6 @@ export const optionSpecs = {
   reason: ['', 'text'], host: ['', 'addr'], 'no-open': [], force: [], run: ['', 'n']
 };
 
-const shorts = new Map(Object.entries(optionSpecs).filter(([, [short]]) => short).map(([name, [short]]) => [short, name]));
 const numbers = new Map([
   ['port', [0, 65535]], ['limit', [0]], ['days', [1]], ['silence-timeout-ms', [0]], ['timeout-ms', [0]],
   ['poll-interval-ms', [1, 2147483647]], ['run', [1]],
@@ -129,6 +128,11 @@ export function parseArgs(argv) {
   if (!Object.hasOwn(commands, command)) throw new Error(unknownCommandMessage(argv[0]));
   const [usage, flags, , min, max] = commands[command];
   const allowed = new Set([...flags.split(' ').filter(Boolean), 'help', 'version']);
+  const shorts = new Map();
+  for (const name of allowed) {
+    const [short] = optionSpecs[name];
+    if (short) shorts.set(short, name);
+  }
   const options = {};
   const positionals = [];
   for (let index = beginsWithCommand ? 1 : 0; index < argv.length; index++) {
@@ -178,6 +182,9 @@ export function parseArgs(argv) {
   }
   if (!options.help && !options.version && (positionals.length < min || positionals.length > max)) {
     throw new Error(`Expected aic ${command}${usage ? ` ${usage}` : ''}. See aic help ${command} for examples.`);
+  }
+  if (options.prompt !== undefined && (options.promptFile !== undefined || positionals.length > min)) {
+    throw new Error('Use --prompt by itself for prompt text, without --prompt-file or positional prompt text. Quote the text as one argument.');
   }
   return { command, options, positionals };
 }

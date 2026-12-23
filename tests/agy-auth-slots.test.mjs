@@ -726,12 +726,13 @@ test('worker-runtime runs authMode-only agy accounts and passes slot env/profile
     const result = await runTaskWorker(task.taskId, { homeDir, config, registry: { get: () => adapter } });
     assert.equal(result.status, 'completed', `${mode} slot task completes (${result.errorMessage ?? ''})`);
   }
-  assert.equal(contexts.length, 3);
+  const mainContexts = contexts.filter(ctx => !ctx.prompt.startsWith('[startup-probe]'));
+  assert.equal(mainContexts.length, 3);
   for (const [index, mode] of AGY_AUTH_MODES.entries()) {
-    assert.equal(contexts[index].accountAuthMode, mode, `${mode} ctx.accountAuthMode`);
-    assert.deepEqual(contexts[index].accountProfile, { authMode: mode }, `${mode} ctx.accountProfile`);
-    assert.deepEqual(contexts[index].env, { AIC_WORKER: '1', ...SLOT_ENV[mode] }, `${mode} ctx.env comes from the slot`);
-    assert.equal(contexts[index].accountHome, null, `${mode} slot needs no home directory`);
+    assert.equal(mainContexts[index].accountAuthMode, mode, `${mode} ctx.accountAuthMode`);
+    assert.deepEqual(mainContexts[index].accountProfile, { authMode: mode }, `${mode} ctx.accountProfile`);
+    assert.deepEqual(mainContexts[index].env, { AIC_WORKER: '1', ...SLOT_ENV[mode] }, `${mode} ctx.env comes from the slot`);
+    assert.equal(mainContexts[index].accountHome, null, `${mode} slot needs no home directory`);
   }
 });
 

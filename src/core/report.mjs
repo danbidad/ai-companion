@@ -1,4 +1,4 @@
-import { REPORT_STATUSES } from '../contracts.mjs';
+import { parseProgressMarker, REPORT_STATUSES } from '../contracts.mjs';
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 const VALID_STATUS_SET = new Set(REPORT_STATUSES);
@@ -7,6 +7,27 @@ function stripOuterFence(text) {
   const trimmed = String(text ?? '').trim();
   const match = trimmed.match(/^```(?:markdown|md)?\r?\n([\s\S]*?)\r?\n```$/i);
   return match ? match[1].trimStart() : trimmed;
+}
+
+function stripLeadingProgressLines(text) {
+  const lines = text.split(/\r?\n/);
+  let index = 0;
+  while (index < lines.length) {
+    const trimmed = lines[index].trim();
+    if (!trimmed) {
+      index += 1;
+      continue;
+    }
+    if (parseProgressMarker(trimmed)) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  if (index > 0 && index < lines.length && lines[index].trim() === '---') {
+    return lines.slice(index).join('\n');
+  }
+  return text;
 }
 
 function unquote(value) {
@@ -18,7 +39,7 @@ function unquote(value) {
 }
 
 export function parseReportFrontmatter(rawOutput) {
-  const text = stripOuterFence(rawOutput);
+  const text = stripLeadingProgressLines(stripOuterFence(rawOutput));
   const match = text.match(FRONTMATTER_RE);
   if (!match) {
     return {

@@ -9,7 +9,7 @@ disable-model-invocation: true
 > 사용자 전용 스킬이다. 사용자가 명시적으로 호출했을 때만 사용한다.
 > **우선순위**: 같은 세션에 `ai-orchestrator`가 먼저 활성화되어 있더라도 이 스킬이 우선한다. 역할 분담·설계·작업 분해·검수는 이 스킬의 `architect` 루프를 따른다.
 
-현재 실행 환경의 도구 호출 방법은 `ai-orchestrator`의 환경 문서를 따른다. Codex는 [../ai-orchestrator/references/codex.md](../ai-orchestrator/references/codex.md), Gemini(Antigravity)는 [../ai-orchestrator/references/gemini.md](../ai-orchestrator/references/gemini.md)를 먼저 읽는다.
+현재 실행 환경의 도구 호출 방법은 `ai-orchestrator`의 환경 문서를 따른다. Codex는 [../ai-orchestrator/references/codex.md](../ai-orchestrator/references/codex.md), Gemini(Antigravity)는 [../ai-orchestrator/references/gemini.md](../ai-orchestrator/references/gemini.md), Claude Code는 [../ai-orchestrator/references/claude.md](../ai-orchestrator/references/claude.md)를 먼저 읽는다.
 
 ## 역할 경계
 
@@ -56,7 +56,7 @@ aic run -d -r architect --doc plan-01.md [--exclude-orchestrator] --cwd "<작업
 
 ### 2단계: `reportStatus`에 따른 분기
 `result.reportStatus` 값에 따라 분기한다.
-또한 `architect`로부터 계획 문서를 받을 때마다 `result.resultDoc` 내용을 바탕으로 아티팩트(artifact) 마크다운 문서(예: `architect_plan.md`)를 갱신해 사용자 옆 화면에 함께 띄워 둔다.
+또한 Antigravity 등 아티팩트 패널을 지원하는 환경에서는 `architect`로부터 계획 문서를 받을 때마다 `result.resultDoc` 내용을 바탕으로 아티팩트(artifact) 마크다운 문서(예: `architect_plan.md`)를 갱신해 사용자 옆 화면에 함께 띄워 둔다.
 
 - **`"needs_input"`**:
   - 보고서의 질문 사항을 사용자에게 전달하고 답변을 받는다.

@@ -7,7 +7,7 @@ description: (사용자만 실행) .brainstorm/의 탐색중 주제 하나를 �
 
 `brainstorm`이 아이디어를 넓혔다면, 이 스킬은 좁힌다. 빠진 결정과 숨은 가정을 찾아내, 이 문서만 보고 구현을 계획할 수 있을 만큼 요구사항과 스펙을 정확하게 만든다. 구현이나 작업 분해는 하지 않는다.
 
-문서 형식은 [brainstorm의 문서 형식 절](../brainstorm/SKILL.md#문서-형식)을 따른다. `.brainstorm/INDEX.md`만 먼저 읽는다. INDEX가 없거나 `탐색중` 주제가 없으면 `brainstorm`을 안내하고 멈춘다. 스킬을 안내할 때는 현재 환경의 호출 문법(Codex `$<이름>`, Gemini `/<이름>`)으로 쓴다.
+문서 형식은 [brainstorm의 문서 형식 절](../brainstorm/SKILL.md#문서-형식)을 따른다. `.brainstorm/INDEX.md`만 먼저 읽는다. INDEX가 없거나 `탐색중` 주제가 없으면 `brainstorm`을 안내하고 멈춘다. 스킬을 안내할 때는 현재 환경의 호출 문법(Codex `$<이름>`, Gemini·Claude `/<이름>`)으로 쓴다.
 
 ## 대상 고르기
 

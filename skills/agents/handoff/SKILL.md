@@ -5,13 +5,13 @@ description: (사용자만 실행) 현재 세션의 작업 상태를 루트의 H
 
 # 세션 인계
 
-현재 실행 환경에 맞는 참고 문서를 먼저 읽고 아래 절차에 적용한다. Codex는 [references/codex.md](references/codex.md), Gemini(Antigravity)는 [references/gemini.md](references/gemini.md)를 읽는다.
+현재 실행 환경에 맞는 참고 문서를 먼저 읽고 아래 절차에 적용한다. Codex는 [references/codex.md](references/codex.md), Gemini(Antigravity)는 [references/gemini.md](references/gemini.md), Claude Code는 [references/claude.md](references/claude.md)를 읽는다.
 
 다음 세션이 이 대화 없이 이어갈 수 있도록 프로젝트 루트의 `HANDOFF.md`에 인계 내용을 남긴다. 다음 세션은 `handon`으로 읽는다.
 
 ## 원칙
 
-1. **주소를 적극 활용한다.** 다음 세션에 필요한 내용을 적당히 쓰되, 파일이나 대화 기록에 이미 있는 내용은 되도록 주소(파일 경로, 커밋 SHA, URL, 대화 기록 검색어)로 가리킨다. 스킬·AGENTS.md 내용은 복사하지 않는다.
+1. **주소를 적극 활용한다.** 다음 세션에 필요한 내용을 적당히 쓰되, 파일이나 대화 기록에 이미 있는 내용은 되도록 주소(파일 경로, 커밋 SHA, URL, 대화 기록 검색어)로 가리킨다. 스킬·상위 지침(AGENTS.md/CLAUDE.md/GEMINI.md) 내용은 복사하지 않는다.
 2. **`handon`으로 시작한 세션은 이어 쓰고, 그 외 세션은 덮어쓴다.** 이어 쓸 때 이전 세션 블록은 보존한다. 옛 항목이 무효가 된 것을 이 세션이 알 때만 정정 줄을 덧붙인다. 덮어쓸 때는 기존 내용을 백업·보관하거나 새 파일에 옮겨 적지 않는다.
 3. **시간이 지나면 틀려지는 정보만 맨 뒤 임시 구획에 두고 매번 교체한다.**
 

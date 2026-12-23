@@ -19,8 +19,8 @@ ai-companion agents
 ```sh
 aic init
 aic roles
-aic run -a codex "이 저장소의 진입점과 실행 흐름을 정리해 줘"
-aic run -d -r explore "설정 파일을 읽는 경로를 찾아 줘"
+aic run -r explore --sandbox read-only --prompt "이 저장소의 진입점과 실행 흐름을 정리해 줘"
+aic run -d -r explore --sandbox read-only -p "설정 파일을 읽는 경로를 찾아 줘"
 aic ps --running
 aic logs -f TASK_ID
 aic result TASK_ID
@@ -31,7 +31,7 @@ aic ui
 
 `TASK_ID`를 `run -d` 또는 `ps`에 표시된 ID로 바꿉니다. `top`에서 `j`·`k`로 이동하고, Enter로 상세를 열고, `q`로 종료합니다. `ui`는 실시간 작업 타임라인·결과·메타데이터, 계정 쿼터 조회, 설정 편집기(General & Watchdog, Roles, Agents & Accounts, Custom Adapters, Raw JSON)와 모델 카탈로그 새로고침을 제공하는 로컬 웹 대시보드를 띄웁니다. 브라우저를 자동으로 열지 않으려면 `aic ui --no-open`으로 실행하고 표시된 주소로 접속하세요.
 
-- 프롬프트는 위치 인자, `--prompt-file` (`-f`), 표준 입력(stdin) 순으로 선택합니다. `aic run -- --로 시작하는 프롬프트`처럼 `--` 뒤에는 옵션 형태의 텍스트도 전달할 수 있습니다.
+- `run`과 `resume`에서 `--prompt` (`-p`) 뒤에 따옴표로 감싼 문자열 하나를 전달합니다. `-`로 시작하는 문자열은 `--prompt="--로 시작하는 프롬프트"`처럼 `=`로 붙여 전달합니다. 긴 본문은 UTF-8 파일로 저장해 `--prompt-file` (`-f`)로 전달할 수 있습니다. 기존 위치 인자와 `run`의 표준 입력도 지원합니다.
 - `aic run --dry-run --json ...`으로 역할·에이전트·모델·권한·계정 선택 계획을 실행 전에 확인할 수 있습니다. `--write`는 `workspace-write`, `--danger`는 `danger`를 지정합니다. 실행마다 `--sandbox`, `--write`, `--danger` 중 하나를 사용합니다.
 - 작업자 프롬프트에는 보고서 작성 가이드라인(`assets/protocols/report-guide.md`)이 자동 주입됩니다. 모든 최종 응답은 YAML frontmatter(`status: completed|continue|needs_input|blocked`, `summary`)로 시작하며, `--doc`를 붙이면 `aic`가 결과 문서 파일로 자동 저장합니다.
 - `resume`은 원래 작업을 이어가며 이전 에이전트, 계정, 모델, 실행 옵션, 작업 디렉터리, 세션을 이어받습니다. `--model`, `--cwd` 같은 명시 옵션으로 값을 바꿀 수 있으며, 에이전트나 계정을 바꾸면 새 세션으로 시작합니다.
@@ -179,7 +179,7 @@ export default {
 
 ## 스킬
 
-Codex, Gemini CLI, Antigravity 앱 및 CLI는 [`skills/agents/`](skills/agents/)의 공용 스킬을 `~/.agents/skills/`에서 함께 사용합니다. Claude Code용 스킬, Codex 서브에이전트 역할 정의, 독립형 Antigravity IDE의 설치 경로는 [스킬 설치 안내](skills/README.md)를 참고하세요.
+Codex, Gemini CLI, Antigravity 앱 및 CLI는 [`skills/agents/`](skills/agents/)의 공용 스킬을 `~/.agents/skills/`에서 함께 사용하며, Claude Code는 필요한 스킬만 `~/.claude/skills/`에 링크해 사용합니다. 전체 설치·링크 절차와 전역 지침(`skills/rules/`), Codex 서브에이전트 역할 정의 안내는 [스킬 설치 안내](skills/README.md)를 참고하세요.
 
 ## AI 오케스트레이터 연동
 

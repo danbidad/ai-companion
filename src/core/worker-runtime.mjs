@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  DEFAULT_PROTOCOL_FILE, REPORT_GUIDE_FILE, NO_DELEGATION_FILE, EVENT_TYPES, FAILURE_TYPES, TASK_STATUS, TERMINAL_STATUSES, WARNING_TYPES, isToolEvent, makeEvent
+  DEFAULT_PROTOCOL_FILE, DEFAULT_WATCHDOG, REPORT_GUIDE_FILE, NO_DELEGATION_FILE, EVENT_TYPES, FAILURE_TYPES, TASK_STATUS, TERMINAL_STATUSES, WARNING_TYPES, isToolEvent, makeEvent
 } from '../contracts.mjs';
 import { signalExitCode, stripBom } from '../utils/fs.mjs';
 import { getProcessCreationTime, isProcessAlive, matchesCreationTime, terminateProcessTree } from '../utils/process.mjs';
@@ -33,6 +33,10 @@ function serializable(value) {
 }
 
 const WORKER_IDENTITY_LINE = '너는 aic가 호출한 작업자다(메인 세션 아님). 사용자가 아니라 호출한 에이전트에게 보고한다.';
+
+export function buildStartupProbePrompt() {
+  return '[startup-probe] Liveness check only. Do not read files or run commands. Reply with only PONG.';
+}
 
 export function buildEffectivePrompt({
   promptText, runNumber = 1, roleInstructions, noProtocol = false, protocolFile = DEFAULT_PROTOCOL_FILE,
@@ -128,6 +132,7 @@ export function prepareResumeTask(taskId, {
       ...plan,
       role,
       account: candidate.account === undefined ? plan.account : candidate.account,
+      accountPinned: overrides.account !== undefined ? overrides.account !== null : Boolean(meta.accountPinned),
       model: candidate.model === undefined ? plan.model : candidate.model,
       effort: candidate.effort === undefined ? plan.effort : candidate.effort,
       quotaCost5h: overrides.quotaCost5h ?? meta.quotaCost5h ?? plan.quotaCost5h,
@@ -244,7 +249,7 @@ export async function runTaskWorker(taskId, {
       throw new Error('Disabled account for ' + meta.agent + ': ' + meta.account);
     }
     const accounts = resolveEffectiveAccounts({ agentId: meta.agent, adapter, config });
-    const routing = { agentId: meta.agent, adapter, config, homeDir, taskId, runNumber, quotaCost5h: meta.quotaCost5h };
+    const routing = { agentId: meta.agent, model: meta.model, adapter, config, homeDir, taskId, runNumber, quotaCost5h: meta.quotaCost5h };
     if (!reassigned && runNumber === 1 && meta.roleSelection) {
       persistEvent(makeEvent(EVENT_TYPES.AGENT_SELECTED, taskId, {
         agent: meta.agent, account: meta.account, roleSelection: meta.roleSelection, selection: meta.selection
@@ -285,18 +290,10 @@ export async function runTaskWorker(taskId, {
       }, runNumber));
     }
     const forceExit = exitFn ?? (process.argv[2] === '__worker' ? process.exit : null);
-    watchdog = createWatchdog({
-      taskId, runNumber,
-      config: forceExit ? config : { ...(config.watchdog ?? config), exitGraceMs: -1 },
-      onWarning(event) {
-        persistEvent({ ...event, agent: meta.agent, account: meta.account });
-        if (event.warningType === WARNING_TYPES.MISSING_INITIAL_ACTIVITY) {
-          attempt.abort(Object.assign(new Error(event.message), { code: event.warningType }));
-        }
-      },
-      onProgress: persistEvent,
-      onForceExit: forceExit ? () => forceExit(readResult(taskId, options)?.exitCode ?? 1) : undefined
-    });
+    const baseWatchdogConfig = forceExit ? config : { ...(config.watchdog ?? config), exitGraceMs: -1 };
+    const rawWatchdogConfig = baseWatchdogConfig.watchdog ?? baseWatchdogConfig;
+    const isResume = runNumber > 1 || Boolean(sessionId);
+    const initialActivityMs = rawWatchdogConfig.initialActivityMs ?? DEFAULT_WATCHDOG.initialActivityMs;
 
     const run = meta.runs.find(entry => entry.run === runNumber);
     promptText ??= stripBom(fs.readFileSync(path.join(taskDir(homeDir, taskId), path.basename(run.promptFile)), 'utf8'));
@@ -322,10 +319,69 @@ export async function runTaskWorker(taskId, {
     }
     const context = {
       taskId, runNumber, cwd: meta.cwd, model: meta.model, effort: meta.effort, sandbox: meta.sandbox,
+      sessionDir: meta.sessionDir ?? null,
       account: meta.account, accountHome,
       accountProfile: typeof configuredAccount === 'object' ? configuredAccount : null,
       accountAuthMode: accountAuthModeFor(meta.agent, configuredAccount), env, signal, emit, logRaw
     };
+
+    signal.throwIfAborted();
+    const quotaStartedAt = new Date().toISOString();
+    meta = updateTaskMeta(taskId, current => current.status === TASK_STATUS.RUNNING && current.runCount === runNumber
+      ? { runs: current.runs.map(entry => entry.run === runNumber ? {
+        ...entry, quotaStartedAt, agent: current.agent, account: current.account, model: current.model,
+        quotaCost5h: current.quotaCost5h ?? config.roles?.[current.role]?.quotaCost5h
+          ?? config.agents?.[current.agent]?.defaultQuotaCost5h ?? 10
+      } : entry) } : null, options);
+    if (meta.status !== TASK_STATUS.RUNNING || meta.runCount !== runNumber) {
+      throw new Error('Task stopped before execution.');
+    }
+
+    // Run a disposable PING -> PONG liveness probe only on fresh runs; resumed runs skip both probe and 45s timeout.
+    if (!isResume && initialActivityMs > 0) {
+      watchdog = createWatchdog({
+        taskId, runNumber,
+        config: { ...rawWatchdogConfig, initialActivityMs, exitGraceMs: -1 },
+        onWarning(event) {
+          persistEvent({ ...event, agent: meta.agent, account: meta.account });
+          if (event.warningType === WARNING_TYPES.MISSING_INITIAL_ACTIVITY) {
+            attempt.abort(Object.assign(new Error(event.message), { code: event.warningType }));
+          }
+        },
+        onProgress() {}
+      });
+      const probeEmit = event => {
+        if (signal.aborted) return;
+        if (event.type === EVENT_TYPES.PROGRESS_REPORT) {
+          watchdog.touch('running', 'Startup probe response', { countsAsActivity: true });
+          return;
+        }
+        const label = isToolEvent(event) ? event.toolCallId : event.label ?? event.summary ?? event.tool;
+        watchdog.touch(event.phase ?? event.type, label, { countsAsActivity: event.type !== EVENT_TYPES.SESSION_BOUND });
+      };
+      watchdog.touch('running', 'Executing startup probe', { countsAsActivity: false });
+      const probeTurn = await adapter.execute({
+        ...context, prompt: buildStartupProbePrompt(), sessionId: null, emit: probeEmit, logRaw: () => {}
+      });
+      signal.throwIfAborted();
+      watchdog.stop({ exiting: false });
+      if (!probeTurn || !Number.isInteger(probeTurn.exitCode)) throw new Error('Adapter returned an invalid execution result.');
+      if (probeTurn.exitCode !== 0 || probeTurn.failure) {
+        output = probeTurn;
+        failure = { ...probeTurn.failure, message: probeTurn.failure?.message ?? 'Adapter exited with code ' + probeTurn.exitCode };
+        return;
+      }
+    }
+
+    watchdog = createWatchdog({
+      taskId, runNumber,
+      config: { ...rawWatchdogConfig, initialActivityMs: 0 },
+      onWarning(event) {
+        persistEvent({ ...event, agent: meta.agent, account: meta.account });
+      },
+      onProgress: persistEvent,
+      onForceExit: forceExit ? () => forceExit(readResult(taskId, options)?.exitCode ?? 1) : undefined
+    });
     async function execute(turnPrompt) {
       signal.throwIfAborted();
       watchdog.touch('running', 'Executing adapter turn', { countsAsActivity: false });
@@ -336,17 +392,6 @@ export async function runTaskWorker(taskId, {
       return turn;
     }
 
-    signal.throwIfAborted();
-    const quotaStartedAt = new Date().toISOString();
-    meta = updateTaskMeta(taskId, current => current.status === TASK_STATUS.RUNNING && current.runCount === runNumber
-      ? { runs: current.runs.map(entry => entry.run === runNumber ? {
-        ...entry, quotaStartedAt, agent: current.agent, account: current.account,
-        quotaCost5h: current.quotaCost5h ?? config.roles?.[current.role]?.quotaCost5h
-          ?? config.agents?.[current.agent]?.defaultQuotaCost5h ?? 10
-      } : entry) } : null, options);
-    if (meta.status !== TASK_STATUS.RUNNING || meta.runCount !== runNumber) {
-      throw new Error('Task stopped before execution.');
-    }
     output = await execute(prompt);
     if (!meta.noProtocol && output.exitCode === 0 && !output.failure) {
       validation = parseReportFrontmatter(output.rawOutput);
@@ -403,9 +448,9 @@ export async function runTaskWorker(taskId, {
             selection: replacement.selection ?? null,
             runs: current.runs.map(run => {
               if (run.run !== runNumber) return run;
-              const { quotaStartedAt, agent, account, quotaCost5h } = run;
+              const { quotaStartedAt, agent, account, model, quotaCost5h } = run;
               return { ...run, quotaStartedAt: null, startupAttempts: [...(run.startupAttempts ?? []),
-                { quotaStartedAt, agent, account, quotaCost5h }] };
+                { quotaStartedAt, agent, account, model, quotaCost5h }] };
             })
           };
         }, options);

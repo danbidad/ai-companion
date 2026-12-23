@@ -75,6 +75,59 @@ async function cliJson(homeDir, args, options) {
   }
 }
 
+test('detached run and resume return the assigned account and report assignment failure', async t => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'aic-detached-account-'));
+  const workerPids = new Set();
+  t.after(async () => {
+    for (const pid of workerPids) killProcessTree(pid);
+    await rm(homeDir, { recursive: true, force: true });
+  });
+  const adapterDir = path.join(homeDir, 'adapters');
+  await mkdir(adapterDir);
+  await writeFile(path.join(homeDir, 'accounts.json'), JSON.stringify({
+    'mock-account': { default: { home: homeDir } }
+  }));
+  await writeFile(path.join(adapterDir, 'mock-account.mjs'), `
+    import { existsSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    export default () => ({
+      id: 'mock-account', displayName: 'Account fixture', kind: 'plugin',
+      capabilities: { streaming: false, multiAccount: true, resume: true, quotaAware: false, sandboxModes: ['read-only'] },
+      async checkAvailability() { return { available: true }; },
+      async execute({ cwd, runNumber }) {
+        while (!existsSync(cwd + '/finish-' + runNumber)) await delay(25);
+        return { rawOutput: 'done', exitCode: 0, sessionId: 'fixture-session' };
+      }
+    });
+  `);
+  const flags = ['-a', 'mock-account', '-m', 'fixture', '-e', 'medium', '--sandbox', 'read-only',
+    '--cwd', homeDir, '--no-protocol', '-d', '--json'];
+  const started = await cliJson(homeDir, ['run', 'fixture prompt', ...flags]);
+  workerPids.add(started.pid);
+  assert.equal(started.account, 'default');
+  assert.equal(started.status, 'running');
+  await writeFile(path.join(homeDir, 'finish-1'), '');
+  await cli(homeDir, ['watch', started.taskId, '--timeout-ms', '5000']);
+  workerPids.delete(started.pid);
+
+  const resumed = await cliJson(homeDir, ['resume', started.taskId, '-d', '--json']);
+  workerPids.add(resumed.pid);
+  assert.equal(resumed.account, 'default');
+  assert.equal(resumed.runNumber, 2);
+  assert.equal(resumed.status, 'running');
+  await writeFile(path.join(homeDir, 'finish-2'), '');
+  await cli(homeDir, ['watch', resumed.taskId, '--timeout-ms', '5000']);
+  workerPids.delete(resumed.pid);
+
+  const failed = await runProcess(process.execPath,
+    [BIN_PATH, 'run', 'fixture prompt', ...flags, '--exclude', 'default'], { homeDir });
+  assert.equal(failed.code, 1);
+  const info = JSON.parse(failed.stdout);
+  assert.equal(info.account, null);
+  assert.equal(info.status, 'failed');
+  assert.match(info.errorMessage, /No available accounts/);
+});
+
 test('ps defaults to recent and active tasks and supports history and search filters', async t => {
   const homeDir = await mkdtemp(path.join(os.tmpdir(), 'aic-ps-'));
   t.after(() => rm(homeDir, { recursive: true, force: true }));
@@ -111,13 +164,15 @@ test('tool logs show call IDs and reveal details only for the selected call', as
   }
 
   const logs = await cli(homeDir, ['logs', taskId]);
-  assert.deepEqual([...logs.stdout.matchAll(/tool\.(start|end) (call-[12])/g)].map(match => match[0]),
-    ['tool.start call-1', 'tool.start call-2', 'tool.end call-2', 'tool.end call-1']);
+  assert.deepEqual([...logs.stdout.matchAll(/tool\.(start|end) commandExecution (call-[12])/g)].map(match => match[0]),
+    ['tool.start commandExecution call-1', 'tool.start commandExecution call-2',
+      'tool.end commandExecution call-2', 'tool.end commandExecution call-1']);
   assert.doesNotMatch(logs.stdout, /full command/);
   const watch = await cli(homeDir, ['watch', taskId]);
-  assert.match(watch.stderr, /tool\.start call-1/);
+  assert.match(watch.stderr, /tool\.start commandExecution call-1/);
   assert.doesNotMatch(watch.stderr, /full command/);
   const show = await cliJson(homeDir, ['show', taskId, '--json']);
+  assert.equal(show.events[0].tool, 'commandExecution');
   assert.equal(show.events[0].toolCallId, 'call-1');
   assert.doesNotMatch(JSON.stringify(show), /full command/);
   const response = await createMcpServer({ homeDir }).handleMessage({
@@ -363,6 +418,17 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.deepEqual(JSON.parse(jsonRun.result.rawOutput), {
     adapter: 'json', prompt: '--literal-mock-prompt-token'
   });
+  const inlinePrompt = '  한글과 "따옴표" & $변수\n둘째 줄  ';
+  const inlineRun = await cliJson(homeDir, [
+    'run', '--agent=mock-json', '--model', 'm', '--effort', 'medium', '--sandbox', 'read-only',
+    '--no-protocol', '--json', '--prompt', inlinePrompt
+  ], { children });
+  assert.equal(JSON.parse(inlineRun.result.rawOutput).prompt, inlinePrompt);
+  const followupPrompt = '--후속 요청\n다음 줄';
+  const inlineResume = await cliJson(homeDir, [
+    'resume', inlineRun.task.taskId, '--no-protocol', '--json', `-p=${followupPrompt}`
+  ], { children });
+  assert.equal(JSON.parse(inlineResume.result.rawOutput).prompt, followupPrompt);
   const jsonLogs = await cli(homeDir, ['logs', jsonRun.task.taskId, '--raw'], { children });
   assert.match(jsonLogs.stdout, /json-session-1/);
   const followedLogs = await cli(homeDir, ['logs', jsonRun.task.taskId, '-f'], { children });
@@ -390,7 +456,9 @@ test('CLI subprocess and MCP stdio workflows use isolated mock adapters end to e
   assert.equal(foreground.result.reportStatus, 'completed');
   assert.equal(foreground.result.reportSummary, 'Mock structured result.');
   let mjsCalls = await readCalls(homeDir);
-  const repairCalls = mjsCalls.filter(call => call.taskId === foreground.task.taskId && call.runNumber === 1);
+  const run1Calls = mjsCalls.filter(call => call.taskId === foreground.task.taskId && call.runNumber === 1);
+  assert.match(run1Calls[0].prompt, /^\[startup-probe\]/);
+  const repairCalls = run1Calls.slice(1);
   assert.equal(repairCalls.length, 2, 'an invalid schema response triggers exactly one repair execution');
   assert.equal(repairCalls[0].sessionId, null);
   assert.equal(repairCalls[1].sessionId, 'native-mjs-session');

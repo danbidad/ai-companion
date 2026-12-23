@@ -36,7 +36,7 @@ test('sessions create, list, read, and guard against path traversal', async t =>
   }), /stay inside the session directory/i);
 });
 
-test('worker-runtime injects session doc guidance and saves final reports via aic on run and resume', async t => {
+test('worker-runtime passes the session directory and saves final reports on run and resume', async t => {
   const homeDir = await makeHome(t);
   const config = initConfig({ homeDir });
   const session = createSession({ name: 'handoff', cwd: homeDir, homeDir });
@@ -53,6 +53,8 @@ test('worker-runtime injects session doc guidance and saves final reports via ai
     checkAvailability: async () => ({ available: true, binary: 'mock' }),
     async execute(ctx) {
       prompts.push(ctx.prompt);
+      assert.equal(ctx.cwd, homeDir);
+      assert.equal(ctx.sessionDir, session.dir);
       assert.doesNotMatch(ctx.prompt, /세션 문서 공간/);
       if (ctx.runNumber === 1) {
         return { rawOutput: '---\nstatus: continue\nsummary: Plan 1\n---\n# Custom Worker Plan\n\nSaved by aic.', sessionId: 'sess-1', exitCode: 0, failure: null };
@@ -94,7 +96,8 @@ test('worker-runtime injects session doc guidance and saves final reports via ai
   assert.equal(result2.resultDoc, resumed.resultDoc);
   assert.equal(result2.resultDocSource, 'aic');
   assert.match(fs.readFileSync(result2.resultDoc, 'utf8'), /Saved on resume/);
-  assert.equal(prompts.length, 2);
+  const taskPrompts = prompts.filter(prompt => !prompt.startsWith('[startup-probe]'));
+  assert.equal(taskPrompts.length, 2);
 });
 
 test('auto-detects host chat session ID only when --doc is used, keeping standalone calls session-free', async t => {

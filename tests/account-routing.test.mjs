@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
-import { getAgentQuotaSummary, selectAccount } from '../src/core/account-router.mjs';
+import { getAgentQuotaSummary, resolveWeeklyPercentPerFull5h, selectAccount } from '../src/core/account-router.mjs';
 import { getDefaultConfig, resolveExecutionPlan, saveUserConfig } from '../src/core/config.mjs';
 import { createTask, readTask } from '../src/core/store.mjs';
 import { cancelTask, prepareResumeTask, runTaskWorker } from '../src/core/worker-runtime.mjs';
@@ -28,7 +28,8 @@ test('selects by weekly score after subtracting the new run cost', async t => {
   }) } };
   const result = await selectAccount({ agentId: 'mock', adapter, accounts, homeDir, now, quotaCost5h: 20 });
   assert.equal(result.account, 'b');
-  assert.equal(result.selection.score, 8);
+  assert.ok(Math.abs(result.selection.score - (19 - 20 / 7) / 2) < 1e-9,
+    'weekly score deducts exactly one seventh of the 5h cost');
 });
 
 test('concurrent processes see previous reservations before choosing an account', async t => {
@@ -84,7 +85,8 @@ test('keeps an early completion through resume and expires its estimate at two m
   for (const [elapsed, remaining] of [[0, 20], [30_000, 15], [60_000, 10], [120_000, 0]]) {
     const summary = await getAgentQuotaSummary({ ...options, now: started + elapsed });
     assert.equal(summary.accounts[0].fiveHourNeeded, remaining);
-    assert.equal(summary.accounts[0].weeklyNeeded, remaining * 0.15);
+    assert.ok(Math.abs(summary.accounts[0].weeklyNeeded - remaining / 7) < 1e-9,
+      'weekly cost defaults to exactly one seventh of the 5h cost');
     assert.equal(summary.accounts[1].fiveHourNeeded, 20);
   }
   await selectAccount({ ...options, now: started + 119_999, quotaCost5h: 0 });
@@ -190,4 +192,33 @@ test('role pinned account works across agents and does not conflict with exclude
     () => resolveExecutionPlan({ config: loaded, role: 'implement', account: 'gem-arch', excludeOrchestrator: true }),
     /--account cannot be combined/
   );
+});
+// Each provider and Agy model group has its own weekly conversion contract;
+// unspecified and unknown agents retain their documented fallback.
+test('resolves weekly conversion percentages by agent and model', () => {
+  for (const [agent, model, expected] of [
+    ['codex', null, 100 / 7], ['claude', null, 100 / 7],
+    ['agy', 'gemini-2.5-pro', 25], ['agy', 'gemini-4-neon-high', 25],
+    ['agy', 'claude-opus-5-5-high', 50], ['agy', 'claude-sonnet-4-5', 50],
+    ['agy', 'opus-4-5', 50], ['agy', null, 25],
+    ['command-code', null, 50], ['mock', null, 100 / 7]
+  ]) assert.equal(resolveWeeklyPercentPerFull5h(agent, model, {}), expected, `${agent}: ${model}`);
+});
+
+// Explicit nonnegative numeric percentages override defaults, including zero.
+test('honors numeric weekly conversion overrides', () => {
+  for (const value of [0, 42]) {
+    assert.equal(resolveWeeklyPercentPerFull5h('command-code', null, { weeklyPercentPerFull5h: value }), value);
+  }
+});
+
+// Agy group overrides apply only to their matching quota group; invalid values fall back.
+test('honors valid Agy group overrides and rejects invalid overrides', () => {
+  const config = { weeklyPercentPerFull5h: { gemini: 21, claude: 47 } };
+  assert.equal(resolveWeeklyPercentPerFull5h('agy', 'gemini-2.5-pro', config), 21);
+  assert.equal(resolveWeeklyPercentPerFull5h('agy', 'opus-4-5', config), 47);
+  assert.equal(resolveWeeklyPercentPerFull5h('codex', null, config), 100 / 7);
+  for (const value of [-1, Infinity, NaN, '20', [], { claude: -1 }, { claude: '50' }]) {
+    assert.equal(resolveWeeklyPercentPerFull5h('agy', 'opus-4-5', { weeklyPercentPerFull5h: value }), 50);
+  }
 });

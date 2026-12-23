@@ -138,6 +138,7 @@
     .timeline li { display: grid; grid-template-columns: 90px 140px minmax(0, 1fr); gap: 8px 14px; padding: 10px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
     .timeline time, .event-type { font: .83rem/1.6 var(--mono); color: var(--muted); }
     .timeline .warning .event-type { color: inherit; }
+    .event-message { white-space: pre-wrap; }
     pre { padding: 12px; margin: 8px 0 0; background: var(--raised); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font: .92rem/1.55 var(--mono); }
     .cancel { color: var(--failed); }
     #feedback { margin: 0; padding: 0 16px; color: var(--warning); }
@@ -659,9 +660,13 @@
         const time = node('time', Number.isFinite(+date) ? dateFormat.format(date) : '—');
         if (Number.isFinite(+date)) time.dateTime = date.toISOString();
         const route = event.roleSelection;
+        const isTool = event.type === EVENTS.TOOL_START || event.type === EVENTS.TOOL_END;
         const message = route ? [route.agent, route.account, routingLabels[route.reason] ?? route.reason].filter(Boolean).join(' / ')
+          : isTool ? (event.summary ?? [event.tool, event.toolCallId].filter(Boolean).join(' · '))
           : event.message ?? event.text ?? event.label ?? event.summary ?? event.reason ?? event.errorMessage ?? event.toolCallId ?? '';
-        item.append(time, node('span', eventLabels[event.type] ?? event.type, 'event-type'), node('span', message, 'event-message'));
+        const messageNode = node('span', message, 'event-message');
+        if (isTool && event.toolCallId) messageNode.title = event.toolCallId;
+        item.append(time, node('span', eventLabels[event.type] ?? event.type, 'event-type'), messageNode);
         list.append(item);
       }
       panel.replaceChildren(events.length ? list : node('p', detail ? '아직 진행 기록이 없습니다.' : '진행 기록 불러오는 중…', 'empty'));
@@ -1357,7 +1362,7 @@
         const entry = accounts[alias];
         if (entry && typeof entry === 'object' && entry.enabled === false) continue;
         const exclusive = entry && typeof entry === 'object' && entry.exclusive === true;
-        choices.push([alias, exclusive ? `${alias} (전용)` : alias]);
+        choices.push([alias, exclusive ? `${alias} (전용 ONLY)` : alias]);
       }
       return choices;
     }
@@ -1818,8 +1823,8 @@
       const checkbox = node('input');
       checkbox.type = 'checkbox';
       checkbox.checked = checked;
-      checkbox.setAttribute('aria-label', `${alias} 전용 계정`);
-      checkbox.title = '전용 계정: 일반 자동 배정에서 제외되며, 역할에 고정하거나 직접 지정할 때만 사용합니다.';
+      checkbox.setAttribute('aria-label', `${alias} 전용 ONLY 계정`);
+      checkbox.title = '전용 ONLY 계정: 일반 자동 배정에서 제외되며, 역할에 고정하거나 직접 지정할 때만 사용합니다.';
       checkbox.addEventListener('change', () => {
         change(checkbox.checked);
         updateSettingsActions();
@@ -1917,7 +1922,9 @@
       const table = node('table', undefined, 'accounts');
       table.setAttribute('aria-label', '계정');
       const header = table.createTHead().insertRow();
-      header.append(node('th', '사용', 'account-enabled'), node('th', '전용', 'account-exclusive'),
+      const exclusiveHeader = node('th', '전용 ONLY', 'account-exclusive');
+      exclusiveHeader.title = '일반 자동 배정에서 제외되며, 역할에 고정하거나 직접 지정할 때만 사용합니다.';
+      header.append(node('th', '사용', 'account-enabled'), exclusiveHeader,
         node('th', '우선순위', 'account-priority'),
         node('th', '별칭', 'account-alias'), node('th', '홈 경로'),
         node('th', '5시간 최소 (%)', 'account-quota'), node('th', '7일 최소 (%)', 'account-quota'),
@@ -1948,7 +1955,7 @@
             if (!editDefault('enabled', enabled, '계정 사용')) enabledControl.checked = !enabled;
           });
           const exclusiveControl = accountExclusiveCell(row, alias, false, exclusive => {
-            if (!editDefault('exclusive', exclusive, '전용 계정')) exclusiveControl.checked = !exclusive;
+            if (!editDefault('exclusive', exclusive, '전용 ONLY 계정')) exclusiveControl.checked = !exclusive;
           });
           const priorityControl = accountPriorityCell(row, alias, undefined, priority => {
             if (!editDefault('priority', priority, '계정의 우선순위')) {
@@ -1988,7 +1995,7 @@
         row.insertCell().append(aliasItem.input);
         aliasItem.onKeyUpdated = alias => {
           enabled.setAttribute('aria-label', `${alias} 계정 사용`);
-          exclusive.setAttribute('aria-label', `${alias} 전용 계정`);
+          exclusive.setAttribute('aria-label', `${alias} 전용 ONLY 계정`);
           priority.setAttribute('aria-label', `${alias} 계정의 우선순위`);
           minFiveHourQuota.setAttribute('aria-label', `${alias} 계정의 5시간 최소 쿼터`);
           minWeeklyQuota.setAttribute('aria-label', `${alias} 계정의 7일 최소 쿼터`);

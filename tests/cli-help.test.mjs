@@ -98,3 +98,17 @@ test('parseArgs accepts multi-word help queries and --json, and gives helpful ty
   assert.throws(() => parseArgs(['run', '--running', 'hi']), /'--running' is accepted by: ps/);
   assert.throws(() => parseArgs(['run', '--runing', 'hi']), /Did you mean '--running' \(accepted by: ps\)\?/);
 });
+
+test('inline prompts are documented and use a command-specific -p alias', () => {
+  for (const command of ['run', 'resume']) {
+    assert.match(renderHelp(command), /-p, --prompt <text>/);
+  }
+  assert.match(renderHelp('ui'), /-p, --port <number>/);
+  assert.equal(parseArgs(['ui', '-p', '8080']).options.port, 8080);
+  assert.equal(parseArgs(['task', '--prompt=--literal']).options.prompt, '--literal');
+  assert.equal(parseArgs(['resume', 'task-id', '-p', 'Review this']).options.prompt, 'Review this');
+  assert.throws(() => parseArgs(['run', '-p', '   ']), /requires a non-empty value/);
+  assert.throws(() => parseArgs(['run', '--prompt', '--json']), /requires a value/);
+  assert.throws(() => parseArgs(['run', '-p', 'unquoted', 'text']), /Quote the text as one argument/);
+  assert.throws(() => parseArgs(['run', '-p', 'text', '-f', 'prompt.txt']), /without --prompt-file/);
+});

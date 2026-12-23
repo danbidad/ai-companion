@@ -45,7 +45,6 @@ export function createAdapterRegistry({
   const builtins = [
     ...Array.from(nativeFactories.keys(), id => createNativeAdapter(id, config.agents?.[id]?.executable ?? id)),
     createCommandCodeAdapter(), createCopilotAdapter(), createOpenCodeAdapter(),
-    createDeclarativeAdapter({ id: 'cline', displayName: 'Cline', type: 'acp', command: 'cline', args: ['--acp'] }),
     createDeclarativeAdapter({ id: 'kilo', displayName: 'Kilo Code', type: 'acp', command: 'kilo', args: ['acp'] })
   ];
   const adapters = new Map(builtins.map(adapter => [adapter.id, adapter]));

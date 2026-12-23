@@ -21,6 +21,7 @@ import { createServices, recentEvents, resultForRun } from '../monitor/data.mjs'
 import { startTui } from '../monitor/tui.mjs';
 import { startWebServer } from '../monitor/web-server.mjs';
 import { stripBom } from '../utils/fs.mjs';
+import { isProcessAlive } from '../utils/process.mjs';
 import { parseArgs } from './args.mjs';
 import { helpData } from './help.mjs';
 import { openAccountShell } from './shell.mjs';
@@ -38,7 +39,8 @@ function printOutput(text) {
   if (text) process.stdout.write(text.endsWith('\n') ? text : `${text}\n`);
 }
 
-async function readPrompt(words, promptFile) {
+async function readPrompt(words, { prompt: inlinePrompt, promptFile }) {
+  if (inlinePrompt !== undefined) return inlinePrompt;
   let prompt;
   if (words.length) prompt = words.join(' ');
   else if (promptFile !== undefined) prompt = await readFile(promptFile, 'utf8');
@@ -48,7 +50,7 @@ async function readPrompt(words, promptFile) {
     prompt = Buffer.concat(chunks).toString('utf8');
   }
   prompt = stripBom(prompt);
-  if (!prompt.trim()) throw new Error('A prompt is required. Pass text, use --prompt-file, or pipe text on stdin.');
+  if (!prompt.trim()) throw new Error('A prompt is required. Use --prompt, --prompt-file, or pipe text on stdin.');
   return prompt;
 }
 
@@ -90,6 +92,23 @@ function requireTask(taskId, homeDir) {
   return task;
 }
 
+async function waitForDetachedAssignment({ taskId, runNumber, pid }, homeDir) {
+  let task = requireTask(taskId, homeDir);
+  for (;;) {
+    if (task.runCount !== runNumber) throw new Error(`Task run is no longer current: ${taskId} run ${runNumber}`);
+    const run = task.runs.find(entry => entry.run === runNumber);
+    // This run records its account after routing and validation, just before executing the adapter.
+    const assignment = run?.quotaStartedAt ? run : null;
+    if (assignment || TERMINAL_STATUSES.has(task.status)) return { task, assignment };
+    if (!isProcessAlive(pid)) {
+      task = store.closeLostTask(task, { homeDir });
+      continue;
+    }
+    await delay(50);
+    task = requireTask(taskId, homeDir);
+  }
+}
+
 async function runCommand(command, positionals, options, homeDir) {
   const overrides = executionOverrides(options);
   const config = loadConfig({ homeDir });
@@ -98,10 +117,10 @@ async function runCommand(command, positionals, options, homeDir) {
   if (!resuming) resolveExecutionPlan({ config, ...overrides });
   const previous = resuming ? requireTask(positionals[0], homeDir) : null;
   if (resuming) requireAdapter(registry, overrides.agent ?? previous.agent);
-  const hasResumePrompt = resuming && (positionals.length > 1 || Boolean(options.promptFile));
+  const hasResumePrompt = resuming && (positionals.length > 1 || options.prompt !== undefined || options.promptFile !== undefined);
   const promptText = resuming
-    ? (hasResumePrompt ? await readPrompt(positionals.slice(1), options.promptFile) : null)
-    : await readPrompt(positionals, options.promptFile);
+    ? (hasResumePrompt ? await readPrompt(positionals.slice(1), options) : null)
+    : await readPrompt(positionals, options);
   const planOptions = {
     config, registry, homeDir, ...overrides,
     ...(overrides.doc && !overrides.session ? { fallbackSession: sessions.generateSessionId() } : {})
@@ -118,7 +137,7 @@ async function runCommand(command, positionals, options, homeDir) {
     let selection;
     if (!plan.roleSelection && (hasQuotaReserve(profile)
       || (!plan.account && adapter.capabilities.multiAccount && hasAccountProfiles(config, plan.agent, accounts)))) {
-      selection = await selectAccount({ agentId: plan.agent, adapter,
+      selection = await selectAccount({ agentId: plan.agent, model: plan.model, adapter,
         accounts: plan.account ? { [plan.account]: profile } : accounts, pool: plan.pool,
         exclude: plan.exclude, excludeOrchestrator: plan.excludeOrchestrator,
         quotaCost5h: plan.quotaCost5h, config, homeDir, dryRun: true,
@@ -150,16 +169,25 @@ async function runCommand(command, positionals, options, homeDir) {
   const { taskId, runCount: runNumber } = task;
   if (options.detach) {
     const launch = await launchDetachedWorker({ taskId, runNumber, homeDir });
-    const { agent, role, model, effort, sandbox, cwd, status, session, sessionDir, resultDoc } = requireTask(taskId, homeDir);
+    const { task: current, assignment } = await waitForDetachedAssignment(launch, homeDir);
+    const { agent, role, model, effort, sandbox, cwd, status, session, sessionDir, resultDoc } = current;
+    const account = assignment?.account ?? null;
+    const errorMessage = assignment ? null : current.errorMessage;
     const watchCommand = `aic watch ${taskId}`;
     const watchAlertCommand = `${watchCommand} --wake-on-alert`;
     const info = {
-      ...launch, agent, role, model, effort, sandbox, cwd, status,
+      ...launch, agent: assignment?.agent ?? agent, account, role, model, effort, sandbox, cwd, status,
       ...(session ? { session, sessionDir, resultDoc } : {}),
+      ...(errorMessage ? { errorMessage } : {}),
       watchCommand, watchAlertCommand
     };
     if (options.json) printJson(info);
-    else print(`Started ${taskId} with ${agent} (PID ${launch.pid}, ${status}).\n${watchCommand}\n${watchAlertCommand}`);
+    else if (assignment) {
+      print(`Started ${taskId} with ${info.agent}${account ? '/' + account : ''} (PID ${launch.pid}, ${status}).\n${watchCommand}\n${watchAlertCommand}`);
+    } else {
+      process.stderr.write(`Could not start ${taskId} (${status}): ${errorMessage ?? 'Account assignment did not finish.'}\n`);
+    }
+    if (!assignment) process.exitCode = current.exitCode || 1;
     return;
   }
 

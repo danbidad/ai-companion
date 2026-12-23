@@ -17,6 +17,7 @@ import {
 import { createDeclarativeAdapter } from '../src/adapters/declarative/index.mjs';
 import { createAdapterRegistry } from '../src/adapters/registry.mjs';
 import { createLineSplitter, classifyCommonFailure, spawnAgentProcess } from '../src/adapters/common.mjs';
+import { summarizeToolEvent } from '../src/contracts.mjs';
 
 function context(overrides = {}) {
   return {
@@ -170,6 +171,22 @@ for await (const line of createInterface({ input: process.stdin })) {
         threadId: message.params.threadId, turnId: 'turn-1',
         item: { id: 'item-1', type: 'commandExecution', command: 'npm test', exitCode: 0 }
       });
+      notify('item/started', {
+        threadId: message.params.threadId, turnId: 'turn-1',
+        item: {
+          id: 'item-sub-1', type: 'subAgentActivity', kind: 'started',
+          model: 'gpt-6-luna', reasoningEffort: 'max', agentPath: '/root/trace',
+          agentThreadId: 'sub-thread-1'
+        }
+      });
+      notify('item/completed', {
+        threadId: message.params.threadId, turnId: 'turn-1',
+        item: {
+          id: 'item-sub-1', type: 'subAgentActivity', kind: 'started',
+          model: 'gpt-6-luna', reasoningEffort: 'max', agentPath: '/root/trace',
+          agentThreadId: 'sub-thread-1'
+        }
+      });
       notify('item/completed', {
         threadId: message.params.threadId, turnId: 'turn-1',
         item: { id: 'item-2', type: 'agentMessage', phase: 'commentary', text: '[progress 1/2] checked the files' }
@@ -189,6 +206,31 @@ for await (const line of createInterface({ input: process.stdin })) {
     result(message.id, {});
   } else if (message.method === 'session/prompt') {
     const sessionId = message.params.sessionId;
+    if (process.env.MOCK_ACP_MULTITURN === '1') {
+      notify('session/update', { sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[진행 1/2] 첫 단계' }
+      } });
+      notify('session/update', { sessionId, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'tool-1', kind: 'read', title: 'Read file', status: 'running'
+      } });
+      notify('session/update', { sessionId, update: {
+        sessionUpdate: 'tool_call_update', toolCallId: 'tool-1', kind: 'read', title: 'Read file', status: 'completed'
+      } });
+      notify('session/update', { sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[진행 2/2] 마무리' }
+      } });
+      notify('session/update', { sessionId, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'tool-2', kind: 'read', title: 'Read second', status: 'running'
+      } });
+      notify('session/update', { sessionId, update: {
+        sessionUpdate: 'tool_call_update', toolCallId: 'tool-2', kind: 'read', title: 'Read second', status: 'completed'
+      } });
+      notify('session/update', { sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '---\nstatus: completed\nsummary: ok\n---\n# Final' }
+      } });
+      result(message.id, { stopReason: 'end_turn' });
+      continue;
+    }
     notify('session/update', { sessionId, update: {
       sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '[progress 1/2] inspect\n[progress 2/2] finish\ncomplete' }
     } });
@@ -213,6 +255,15 @@ for await (const line of createInterface({ input: process.stdin })) {
         { kind: 'reject_once', optionId: 'reject-execute-once' }
       ]
     } });
+    for (const [id, toolCall] of Object.entries(JSON.parse(process.env.MOCK_ACP_SESSION_TOOLS ?? '{}'))) {
+      send({ id, method: 'session/request_permission', params: {
+        sessionId, toolCall, options: [
+          { kind: 'allow_once', optionId: 'allow' },
+          { kind: 'reject_once', optionId: 'reject' }
+        ].filter(option => !(id === 'persistent-only' && option.kind === 'allow_once'))
+          .concat({ kind: 'allow_always', optionId: 'always' })
+      } });
+    }
     result(message.id, { stopReason: 'end_turn' });
   }
 }
@@ -257,7 +308,7 @@ test('Codex app-server initializes, starts a thread and turn, and maps notificat
   const emitted = [];
   const adapter = createCodexAdapter({ spawnCommand: spawner.spawnCommand });
   const result = await withTimeout(adapter.execute(context({
-    cwd: root, model: 'gpt-test', effort: 'high', sandbox: 'workspace-write',
+    cwd: root, sessionDir: path.join(root, 'session docs'), model: 'gpt-test', effort: 'high', sandbox: 'workspace-write',
     emit: event => emitted.push(event)
   })));
   const messages = JSON.parse(await fs.promises.readFile(logPath, 'utf8'));
@@ -271,7 +322,9 @@ test('Codex app-server initializes, starts a thread and turn, and maps notificat
   assert.equal(messages[3].params.approvalPolicy, 'never');
   assert.equal(messages[3].params.threadId, 'thread-1');
   assert.equal(messages[3].params.sandbox, 'workspace-write');
-  assert.deepEqual(messages[3].params.sandboxPolicy, { type: 'workspaceWrite', writableRoots: [root] });
+  assert.deepEqual(messages[3].params.sandboxPolicy, {
+    type: 'workspaceWrite', writableRoots: [root, path.join(root, 'session docs')]
+  });
   assert.deepEqual(messages[3].params.input, [{ type: 'text', text: 'do the work', text_elements: [] }]);
   assert.equal(result.sessionId, 'thread-1');
   assert.equal(result.rawOutput, 'finished cleanly');
@@ -279,6 +332,11 @@ test('Codex app-server initializes, starts a thread and turn, and maps notificat
   assert.ok(emitted.some(event => event.type === 'session.bound' && event.sessionId === 'thread-1'));
   assert.ok(emitted.some(event => event.type === 'tool.start' && event.tool === 'commandExecution' && event.toolCallId === 'item-1'));
   assert.ok(emitted.some(event => event.type === 'tool.end' && event.toolCallId === 'item-1' && event.ok));
+  assert.ok(emitted.some(event => event.type === 'tool.start' && event.tool === 'subAgentActivity'
+    && event.toolCallId === 'item-sub-1' && event.summary === '/root/trace'
+    && event.input?.model === 'gpt-6-luna' && event.input?.agentThreadId === 'sub-thread-1'));
+  assert.ok(emitted.some(event => event.type === 'tool.end' && event.tool === 'subAgentActivity'
+    && event.toolCallId === 'item-sub-1' && event.ok));
   assert.ok(emitted.some(event => event.type === 'progress.report' && event.text === '[progress 1/2] checked the files'));
   assert.ok(spawner.session.child.pid, 'fixture was launched as a child process');
 });
@@ -557,13 +615,16 @@ for await (const line of rl) {
 test('Claude and Agy stream-json parsers expose session, progress, tool and final output data', () => {
   const claude = parseClaudeStreamEvent({
     type: 'assistant', session_id: 'claude-session', message: { content: [
-      { type: 'thinking' }, { type: 'tool_use', name: 'Read' }, { type: 'text', text: 'checking files' }
+      { type: 'thinking' }, { type: 'tool_use', name: 'Read' },
+      { type: 'server_tool_use', id: 'srv-1', name: 'web_search', input: { query: 'usb pool' } },
+      { type: 'text', text: 'checking files' }
     ] }
   });
   assert.equal(claude.sessionId, 'claude-session');
   assert.equal(claude.text, 'checking files');
   assert.ok(claude.events.some(event => event.type === 'session.bound'));
   assert.ok(claude.events.some(event => event.type === 'tool.start' && event.tool === 'Read'));
+  assert.ok(claude.events.some(event => event.type === 'tool.start' && event.tool === 'web_search' && event.toolCallId === 'srv-1'));
   assert.ok(claude.events.some(event => event.type === 'progress.report' && event.text === 'checking files'));
   const claudeFinal = parseClaudeStreamEvent({ type: 'result', result: 'done', usage: { input_tokens: 2 } });
   assert.equal(claudeFinal.output, 'done');
@@ -592,13 +653,37 @@ test('Claude and Agy stream-json parsers expose session, progress, tool and fina
   assert.ok(!active.events.some(event => event.type === 'activity'),
     'tool.start should not emit a redundant activity label that overwrites lastMessage');
   assert.ok(done.events.some(event => event.type === 'tool.end' && event.tool === 'read_file' && event.ok));
+  const subActive = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 17, state: 'ACTIVE', step_type: 'subagent',
+    tool_name: 'invoke_subagent', subagent_info: { subagents: [{ type_name: 'research', role: 'Core Researcher' }] }
+  } }, activeTools);
+  const subDone = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 17, state: 'DONE', step_type: 'subagent',
+    tool_name: 'invoke_subagent', subagent_info: { subagents: [{ type_name: 'research', role: 'Core Researcher', conversation_id: 'sub-1' }] }
+  } }, activeTools);
+  assert.ok(subActive.events.some(event => event.type === 'tool.start' && event.tool === 'invoke_subagent'
+    && event.toolCallId === 'agy-session:17' && event.input?.subagents?.[0]?.role === 'Core Researcher'));
+  assert.ok(subDone.events.some(event => event.type === 'tool.end' && event.tool === 'invoke_subagent'
+    && event.toolCallId === 'agy-session:17' && event.input?.subagents?.[0]?.conversation_id === 'sub-1' && event.ok));
+  const builtinActive = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 18, state: 'ACTIVE', step_type: 'web_search',
+    tool_name: 'search_web', tool_info: { parameters: { query: 'WinFsp' } }
+  } }, activeTools);
+  assert.ok(builtinActive.events.some(event => event.type === 'tool.start' && event.tool === 'search_web'
+    && event.toolCallId === 'agy-session:18' && event.input?.query === 'WinFsp'));
+  const sysMsg = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 19, state: 'DONE', step_type: 'system_message'
+  } }, activeTools);
+  assert.ok(!sysMsg.events.some(event => event.type === 'tool.start' || event.type === 'tool.end'));
   const response = parseAgyStreamEvent({ event: 'step_update', step_update: {
     conversation_id: 'agy-session', step_index: 2, step_type: 'agent_response', text_delta: '[progress 1/1] inspected'
   } }, activeTools);
   assert.equal(response.text, '[progress 1/1] inspected');
   assert.ok(response.events.some(event => event.type === 'progress.report' && event.text === '[progress 1/1] inspected'));
 
-  // Streamed agent_response deltas are buffered per step until DONE, and structured JSON in DONE is not emitted as progress.
+  // Streamed agent_response deltas are buffered per step: completed lines are emitted
+  // as progress as they arrive (no generic "Agent message" label), the trailing partial
+  // line is flushed at DONE, and structured JSON in DONE is not emitted as progress.
   const chunk1 = parseAgyStreamEvent({ event: 'step_update', step_update: {
     conversation_id: 'agy-session', step_index: 3, state: 'ACTIVE', step_type: 'agent_response', text_delta: '[진행 1/2] 프로'
   } }, activeTools);
@@ -608,19 +693,74 @@ test('Claude and Agy stream-json parsers expose session, progress, tool and fina
   const chunkDone = parseAgyStreamEvent({ event: 'step_update', step_update: {
     conversation_id: 'agy-session', step_index: 3, state: 'DONE', step_type: 'agent_response', text_delta: '{"status":"done"}\n'
   } }, activeTools);
-  assert.ok(!chunk1.events.some(event => event.type === 'progress.report'));
-  assert.ok(chunk1.events.some(event => event.type === 'activity' && event.label === 'Agent message'));
-  assert.equal(chunk2.events.filter(event => event.type === 'activity').length, 0,
-    'repeated Agent message activity should be deduplicated within a step');
+  assert.ok(!chunk1.events.some(event => event.type === 'progress.report'),
+    'a partial line without a newline is held in the buffer');
+  assert.equal(chunk1.events.filter(event => event.type === 'activity').length, 0,
+    'agent_response must not emit a generic "Agent message" activity label');
+  assert.equal(chunk2.events.filter(event => event.type === 'activity').length, 0);
   assert.deepEqual(
     chunkDone.events.filter(event => event.type === 'progress.report').map(event => event.text),
     ['[진행 1/2] 프로젝트 조사']
+  );
+  const lined = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 4, state: 'ACTIVE', step_type: 'agent_response', text_delta: '첫 줄 기록\n둘째 줄 절반'
+  } }, activeTools);
+  assert.deepEqual(
+    lined.events.filter(event => event.type === 'progress.report').map(event => event.text),
+    ['첫 줄 기록'],
+    'completed lines stream out immediately during ACTIVE'
+  );
+  const linedDone = parseAgyStreamEvent({ event: 'step_update', step_update: {
+    conversation_id: 'agy-session', step_index: 4, state: 'DONE', step_type: 'agent_response', text_delta: ' 완료'
+  } }, activeTools);
+  assert.deepEqual(
+    linedDone.events.filter(event => event.type === 'progress.report').map(event => event.text),
+    ['둘째 줄 절반 완료'],
+    'the buffered remainder is flushed at DONE'
   );
 
   const agyFinal = parseAgyStreamEvent({ event: 'result', result: {
     conversation_id: 'agy-session', status: 'SUCCESS', response: 'done'
   } }, activeTools);
   assert.equal(agyFinal.output, 'done');
+});
+
+// Contract: tool events render as a one-line summary naming the tool (never a bare
+// call ID); subagent calls additionally carry title/type/role/model details.
+test('tool event summaries name the tool and enrich subagent calls', () => {
+  assert.equal(
+    summarizeToolEvent({ tool: 'read_file', toolCallId: 'agy-session:1', input: { Path: 'README.md' } }),
+    'read_file · README.md');
+  assert.equal(
+    summarizeToolEvent({ tool: 'read_file', toolCallId: 'agy-session:1', input: { Path: 'README.md' } }, { includeDetail: false }),
+    'read_file');
+  assert.equal(
+    summarizeToolEvent({ tool: 'invoke_subagent', toolCallId: 'agy-session:17',
+      input: { subagents: [{ type_name: 'research', role: 'Core Researcher' }] } }),
+    'invoke_subagent · research · Core Researcher');
+  assert.equal(
+    summarizeToolEvent({ tool: 'subAgentActivity', toolCallId: 'item-sub-1', summary: '/root/trace',
+      input: { kind: 'started', model: 'gpt-6-luna', reasoningEffort: 'max', agentPath: '/root/trace' } }),
+    'subAgentActivity · /root/trace · gpt-6-luna · max');
+  assert.equal(
+    summarizeToolEvent({ tool: 'collabToolCall', toolCallId: 'item-9',
+      input: { tool: 'spawn_agent', title: '파일 조사', model: 'gpt-6-luna', agentPath: '/root/scout' } }),
+    'collabToolCall · spawn_agent · 파일 조사 · /root/scout · gpt-6-luna');
+  assert.equal(
+    summarizeToolEvent({ tool: 'Agent', toolCallId: 'toolu_1',
+      input: { description: '파일 구조 조사', subagent_type: 'explore', model: 'claude-sonnet-4-5', prompt: '긴 위임 프롬프트' } }),
+    'Agent · 파일 구조 조사 · explore · claude-sonnet-4-5');
+  assert.equal(
+    summarizeToolEvent({ tool: 'commandExecution', toolCallId: 'item-1', summary: 'npm test' }),
+    'commandExecution · npm test');
+  assert.equal(
+    summarizeToolEvent({ tool: 'commandExecution', toolCallId: 'item-1', summary: 'npm test' }, { includeDetail: false }),
+    'commandExecution');
+  assert.equal(summarizeToolEvent({ toolCallId: 'call-only' }), '');
+  const long = summarizeToolEvent({ tool: 'search_web', input: { query: 'x'.repeat(400) } });
+  assert.ok(long.startsWith('search_web · ') && long.length <= 160 && long.endsWith('…'),
+    'summaries stay on one bounded line');
+  assert.ok(!summarizeToolEvent({ tool: 'Bash', input: { command: 'echo one\ntwo' } }).includes('\n'));
 });
 
 test('Claude and Agy run deterministic local stream-json mock CLIs', async () => {
@@ -630,8 +770,9 @@ test('Claude and Agy run deterministic local stream-json mock CLIs', async () =>
   const claudeEvents = [];
   const claude = createClaudeAdapter({ command: process.execPath, args: [fixture] });
   const claudePrompt = 'quote " safely\nand keep this line';
+  const sessionDir = path.join(root, 'session docs');
   const claudeResult = await withTimeout(claude.execute(context({
-    cwd: root, prompt: claudePrompt, sandbox: 'workspace-write',
+    cwd: root, sessionDir, prompt: claudePrompt, sandbox: 'workspace-write',
     env: { MOCK_AGENT: 'claude', ARGS_CAPTURE_FILE: claudeArgsPath },
     emit: event => claudeEvents.push(event)
   })));
@@ -643,13 +784,14 @@ test('Claude and Agy run deterministic local stream-json mock CLIs', async () =>
   assert.ok(claudeInvocation.args.includes('--output-format'));
   assert.ok(claudeInvocation.args.includes('stream-json'));
   assert.ok(claudeInvocation.args.includes('acceptEdits'));
+  assert.deepEqual(claudeInvocation.args.slice(-2), ['--add-dir', sessionDir]);
   assert.ok(claudeEvents.some(event => event.type === 'tool.start' && event.tool === 'Read'));
 
   const agyArgsPath = path.join(root, 'agy-args.json');
   const agyEvents = [];
   const agy = createAgyAdapter({ command: process.execPath, args: [fixture] });
   const agyResult = await withTimeout(agy.execute(context({
-    cwd: root, prompt: 'inspect repository', sandbox: 'workspace-write',
+    cwd: root, sessionDir, sessionId: 'agy-prior', prompt: 'inspect repository', sandbox: 'workspace-write',
     env: { MOCK_AGENT: 'agy', ARGS_CAPTURE_FILE: agyArgsPath },
     emit: event => agyEvents.push(event)
   })));
@@ -661,6 +803,8 @@ test('Claude and Agy run deterministic local stream-json mock CLIs', async () =>
   assert.ok(!agyInvocation.args.includes('-p'), 'agy should receive prompt via stdin to avoid Windows ENAMETOOLONG');
   assert.ok(agyInvocation.args.includes('--output-format'));
   assert.ok(agyInvocation.args.includes('stream-json'));
+  assert.deepEqual(agyInvocation.args.slice(-2), ['--add-dir', sessionDir]);
+  assert.equal(agyInvocation.args[agyInvocation.args.indexOf('--resume') + 1], 'agy-prior');
   assert.ok(agyEvents.some(event => event.type === 'tool.start' && event.tool === 'read_file'));
   assert.ok(agyEvents.some(event => event.type === 'tool.end' && event.tool === 'read_file' && event.ok));
 });
@@ -696,6 +840,74 @@ test('ACP initializes, creates a session, streams updates and answers permission
   assert.ok(emitted.some(event => event.type === 'tool.start' && event.tool === 'Read file'));
   assert.ok(emitted.some(event => event.type === 'tool.end' && event.tool === 'Read file' && event.toolCallId === 'tool-1' && event.ok));
   assert.ok(emitted.some(event => event.type === 'progress.report' && event.text === 'Inspect the workspace\nReport findings'));
+});
+
+test('ACP read-only grants one-time access to session documents and rejects out-of-scope requests', async () => {
+  const root = await makeTempRoot();
+  const sessionDir = path.join(root, 'session');
+  const neighbor = path.join(root, 'session-other');
+  await fs.promises.mkdir(sessionDir);
+  await fs.promises.mkdir(neighbor);
+  const doc = path.join(sessionDir, 'plan.md');
+  const outside = path.join(neighbor, 'plan.md');
+  await fs.promises.writeFile(doc, 'plan');
+  await fs.promises.writeFile(outside, 'outside');
+  const link = path.join(sessionDir, 'linked');
+  await fs.promises.symlink(neighbor, link, 'junction');
+  const read = { kind: 'read', locations: [{ path: doc }] };
+  const tools = {
+    'session-read': read,
+    'session-search': { kind: 'search', locations: [{ path: sessionDir }] },
+    'mixed-read': { kind: 'read', locations: [{ path: doc }, { path: outside }] },
+    'linked-read': { kind: 'read', locations: [{ path: path.join(link, 'plan.md') }] },
+    'session-edit': { ...read, kind: 'edit' },
+    'persistent-only': read
+  };
+  const fixture = await writeFixture(root, 'rpc-fixture.mjs', rpcFixtureSource);
+  const logPath = path.join(root, 'acp-permissions.json');
+  const { spawnCommand } = createFixtureSpawner(fixture, {
+    MOCK_PROTOCOL: 'acp', MOCK_LOG: logPath, MOCK_ACP_SESSION_TOOLS: JSON.stringify(tools)
+  });
+  const adapter = createAcpAdapter({ id: 'mock-acp', command: 'mock-acp', spawnCommand });
+  const result = await withTimeout(adapter.execute(context({ cwd: root, sessionDir, sandbox: 'read-only' })));
+  assert.equal(result.exitCode, 0);
+  const messages = JSON.parse(await fs.promises.readFile(logPath, 'utf8'));
+  for (const id of Object.keys(tools)) {
+    const optionId = id === 'session-read' || id === 'session-search' ? 'allow' : 'reject';
+    assert.deepEqual(messages.find(message => message.id === id)?.result, {
+      outcome: { outcome: 'selected', optionId }
+    }, id);
+  }
+});
+
+// Contract: ACP separates pre-tool progress chunks from the final post-tool report so
+// intermediate "[진행 n/m]" messages without trailing newlines are emitted individually
+// and never glued onto the final YAML frontmatter. Every completed agent-message line
+// is emitted as-is (no generic label), while the final segment stays the raw output.
+test('ACP isolates pre-tool progress chunks from final post-tool report', async () => {
+  const root = await makeTempRoot();
+  const fixture = await writeFixture(root, 'rpc-fixture.mjs', rpcFixtureSource);
+  const logPath = path.join(root, 'acp-multiturn-log.json');
+  const spawner = createFixtureSpawner(fixture, {
+    MOCK_PROTOCOL: 'acp', MOCK_LOG: logPath, MOCK_ACP_MULTITURN: '1'
+  });
+  const adapter = createAcpAdapter({
+    id: 'opencode', displayName: 'OpenCode', command: 'opencode', args: ['acp'],
+    spawnCommand: spawner.spawnCommand
+  });
+  const emitted = [];
+  const result = await withTimeout(adapter.execute(context({
+    cwd: root, prompt: 'audit', sandbox: 'read-only',
+    emit: event => emitted.push(event)
+  })));
+
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.rawOutput, '---\nstatus: completed\nsummary: ok\n---\n# Final');
+  const reports = emitted.filter(event => event.type === 'progress.report').map(event => event.text);
+  assert.deepEqual(reports, ['[진행 1/2] 첫 단계', '[진행 2/2] 마무리',
+    '---', 'status: completed', 'summary: ok', '---', '# Final']);
+  assert.ok(!emitted.some(event => event.label === 'Agent message'),
+    'agent message chunks must not be replaced by a generic activity label');
 });
 
 // Contract (delegated role-candidate decision): when an ACP session advertises

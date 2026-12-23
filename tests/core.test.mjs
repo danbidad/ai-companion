@@ -295,6 +295,13 @@ test('report frontmatter parser validates status/summary and accepts fenced mark
   assert.equal(fenced.status, 'needs_input');
   assert.equal(fenced.summary, 'Clarify API');
 
+  // Contract: leading [진행 n/m] / [progress n/m] lines before YAML frontmatter do not break report parsing.
+  const withLeadingProgress = parseReportFrontmatter('[진행 1/2] 조사 시작\n[progress 2/2] 완료\n---\nstatus: completed\nsummary: Done\n---\n# Report');
+  assert.equal(withLeadingProgress.valid, true);
+  assert.equal(withLeadingProgress.status, 'completed');
+  assert.equal(withLeadingProgress.summary, 'Done');
+  assert.equal(withLeadingProgress.body, '# Report');
+
   assert.equal(parseReportFrontmatter('plain text without frontmatter').valid, false);
   assert.equal(parseReportFrontmatter('---\nstatus: unknown\n---\n').valid, false);
 });
@@ -578,6 +585,9 @@ test('worker repairs invalid report frontmatter once and resumes with saved exec
     id: 'mock-agent',
     capabilities: { resume: true, multiAccount: false, sandboxModes: ['workspace-write'], quotaAware: false },
     async execute(context) {
+      if (context.prompt.startsWith('[startup-probe]')) {
+        return { rawOutput: 'PONG', exitCode: 0, sessionId: 'probe-session' };
+      }
       calls.push(context);
       if (calls.length === 1) {
         context.emit({ type: 'progress.report', text: '[진행 1/2] 첫 응답 확인' });
@@ -648,6 +658,9 @@ test('worker startup timeout exhausts distinct accounts before moving to the nex
     capabilities: { sandboxModes: ['read-only'] },
     async checkAvailability() { return { available: true }; },
     async execute(context) {
+      if (context.prompt.startsWith('[startup-probe]')) {
+        return { rawOutput: 'PONG', exitCode: 0, sessionId: 'backup-probe' };
+      }
       calls.push(['backup', context.account, context.sessionId]);
       assert.equal(context.model, 'backup-model');
       assert.equal(context.sandbox, 'read-only');
@@ -686,15 +699,20 @@ test('worker startup timeout respects tool activity, exhaustion and task cancell
     const plan = resolveExecutionPlan({ config, agent: 'mock', model: 'mock-model', effort: 'medium', sandbox: 'read-only', noProtocol: true });
     const task = prepareNewTask({ promptText: scenario, plan, homeDir });
     let calls = 0;
+    let probeCalls = 0;
     const adapter = {
       async execute(context) {
-        calls++;
-        if (scenario === 'activity') {
-          context.emit({ type: EVENT_TYPES.TOOL_START, toolCallId: 'test-tool' });
-          await delay(50, undefined, { signal: context.signal });
-          return { rawOutput: 'success', exitCode: 0 };
+        if (context.prompt.startsWith('[startup-probe]')) {
+          probeCalls++;
+          if (scenario === 'activity') {
+            context.emit({ type: EVENT_TYPES.TOOL_START, toolCallId: 'test-tool' });
+            return { rawOutput: 'PONG', exitCode: 0, sessionId: 'probe-session' };
+          }
+          await delay(2000, undefined, { signal: context.signal });
         }
-        await delay(2000, undefined, { signal: context.signal });
+        calls++;
+        await delay(50, undefined, { signal: context.signal });
+        return { rawOutput: 'success', exitCode: 0 };
       }
     };
     const result = await runTaskWorker(task.taskId, { homeDir, config, registry: new Map([['mock', adapter]]),
@@ -704,7 +722,8 @@ test('worker startup timeout respects tool activity, exhaustion and task cancell
         }
       }
     });
-    assert.equal(calls, 1, scenario);
+    assert.equal(probeCalls, 1, scenario);
+    assert.equal(calls, scenario === 'activity' ? 1 : 0, scenario);
     assert.equal(result.status, { activity: TASK_STATUS.COMPLETED, exhausted: TASK_STATUS.FAILED,
       cancelled: TASK_STATUS.CANCELLED }[scenario]);
     if (scenario === 'exhausted') assert.equal(result.failure.code, WARNING_TYPES.MISSING_INITIAL_ACTIVITY);
@@ -729,6 +748,136 @@ test('startup reassignment only probes agents registered as sub-agents of the ta
     assert.equal(await resolveStartupReplacement({ config, registry, homeDir, task, tried, signal }), null);
   }
   assert.deepEqual(probes, []);
+});
+
+// Contract: fresh runs execute a disposable PING -> PONG probe under
+// initialActivityMs, discard its session/events, and disable the startup
+// timeout for the real prompt; resumed runs skip both the probe and the
+// missing_initial_activity check completely so accumulated context is preserved.
+// Source: src/core/worker-runtime.mjs.
+test('startup probe hides probe session/events, shields main prompt, and resume skips probe and 45s check', async t => {
+  const homeDir = await makeHome(t);
+  const config = { watchdog: { initialActivityMs: 25, inactivityMs: 60_000, initialReportMs: 60_000, noReportMs: 60_000, repeatMs: 60_000, exitGraceMs: -1 } };
+  const calls = [];
+  const adapter = {
+    id: 'mock-arch',
+    capabilities: { resume: true, multiAccount: true },
+    async execute(context) {
+      calls.push({ runNumber: context.runNumber, sessionId: context.sessionId, prompt: context.prompt });
+      if (context.prompt.startsWith('[startup-probe]')) {
+        context.emit({ type: EVENT_TYPES.SESSION_BOUND, sessionId: 'probe-session-discarded' });
+        context.emit({ type: EVENT_TYPES.PROGRESS_REPORT, text: 'PONG' });
+        return { rawOutput: 'PONG', exitCode: 0, sessionId: 'probe-session-discarded' };
+      }
+      // Real prompt (run 1) and resume (run 2) both wait past initialActivityMs with only SESSION_BOUND.
+      context.emit({ type: EVENT_TYPES.SESSION_BOUND, sessionId: context.sessionId ?? 'main-session-1' });
+      await delay(60, undefined, { signal: context.signal });
+      return { rawOutput: 'ok', exitCode: 0, sessionId: context.sessionId ?? 'main-session-1' };
+    }
+  };
+  const plan = resolveExecutionPlan({ config, agent: 'mock-arch', model: 'm', effort: 'high', sandbox: 'read-only', cwd: homeDir, noProtocol: true });
+  const task = prepareNewTask({ promptText: 'Huge report analysis.', plan, homeDir });
+  const result1 = await runTaskWorker(task.taskId, { homeDir, config, registry: new Map([['mock-arch', adapter]]) });
+  assert.equal(result1.status, TASK_STATUS.COMPLETED);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].prompt, /^\[startup-probe\]/);
+  assert.equal(calls[1].sessionId, null, 'probe session must be discarded before real prompt');
+  assert.equal(calls[1].prompt, 'Huge report analysis.');
+  const run1Events = readEvents(task.taskId, { homeDir }).events;
+  assert.ok(!run1Events.some(event => event.sessionId === 'probe-session-discarded'));
+  assert.ok(!run1Events.some(event => event.text === 'PONG'));
+  assert.ok(!run1Events.some(event => event.warningType === WARNING_TYPES.MISSING_INITIAL_ACTIVITY));
+
+  prepareResumeTask(task.taskId, { promptText: 'Follow-up on saved context.', homeDir, config });
+  const result2 = await runTaskWorker(task.taskId, { homeDir, config, registry: new Map([['mock-arch', adapter]]) });
+  assert.equal(result2.status, TASK_STATUS.COMPLETED);
+  assert.equal(calls.length, 3, 'resume must skip startup probe');
+  assert.equal(calls[2].sessionId, 'main-session-1');
+  assert.equal(calls[2].prompt, 'Follow-up on saved context.');
+  const allEvents = readEvents(task.taskId, { homeDir }).events;
+  assert.ok(!allEvents.some(event => event.warningType === WARNING_TYPES.MISSING_INITIAL_ACTIVITY));
+  assert.equal(readTask(task.taskId, { homeDir }).agentSessionId, 'main-session-1');
+});
+
+// Contract: a pinned account (roles[].account or explicit --account) never
+// rotates to another account of the same agent on startup timeout, while a
+// role's explicitly configured fallback candidates still run (honoring each
+// candidate's own pinned account). Source: src/core/execution-plan.mjs.
+test('startup reassignment preserves pinned accounts while keeping configured candidate fallback', async t => {
+  const homeDir = await makeHome(t);
+  const firstHome = path.join(homeDir, 'first');
+  const secondHome = path.join(homeDir, 'second');
+  const backupPinnedHome = path.join(homeDir, 'backup-pinned');
+  const backupOtherHome = path.join(homeDir, 'backup-other');
+
+  const config = {
+    watchdog: { initialActivityMs: 20 },
+    agents: {
+      main: { accounts: { first: firstHome, second: secondHome } },
+      backup: { accounts: { pinned: backupPinnedHome, other: backupOtherHome } }
+    },
+    roles: {
+      architectPinned: { agent: 'main', account: 'first', model: 'm', effort: 'high', sandbox: 'read-only' },
+      withSubPinned: {
+        agent: 'main', account: 'first', model: 'm', effort: 'high', sandbox: 'read-only',
+        routingMode: 'sequential',
+        candidates: [{ id: 'sub', agent: 'backup', account: 'pinned', model: 'bm', effort: 'medium', sandbox: 'read-only' }]
+      }
+    }
+  };
+
+  // Case 1: Pinned role without candidates stays on first and fails without trying second.
+  const calls1 = [];
+  const main1 = {
+    capabilities: { multiAccount: true },
+    async checkAvailability() { return { available: true }; },
+    async execute(context) {
+      calls1.push(context.account);
+      await delay(2000, undefined, { signal: context.signal });
+    }
+  };
+  const plan1 = await resolveExecutionPlanAsync({ config, registry: new Map([['main', main1]]), homeDir, role: 'architectPinned', noProtocol: true });
+  assert.equal(plan1.account, 'first');
+  assert.equal(plan1.accountPinned, true);
+  const task1 = prepareNewTask({ promptText: 'Arch work.', plan: plan1, homeDir });
+  const res1 = await runTaskWorker(task1.taskId, { homeDir, config, registry: new Map([['main', main1]]) });
+  assert.equal(res1.status, TASK_STATUS.FAILED);
+  assert.deepEqual(calls1, ['first']);
+  assert.equal(readTask(task1.taskId, { homeDir }).account, 'first');
+
+  // Case 2: Pinned role with configured candidate skips main/second and falls back to backup/pinned.
+  const calls2 = [];
+  const main2 = {
+    capabilities: { multiAccount: true },
+    async checkAvailability() { return { available: true }; },
+    async execute(context) {
+      calls2.push(['main', context.account]);
+      await delay(2000, undefined, { signal: context.signal });
+    }
+  };
+  const backup2 = {
+    capabilities: { multiAccount: true, sandboxModes: ['read-only'] },
+    async checkAvailability() { return { available: true }; },
+    async execute(context) {
+      calls2.push(['backup', context.account, context.prompt.startsWith('[startup-probe]')]);
+      return { rawOutput: context.prompt.startsWith('[startup-probe]') ? 'PONG' : 'fallback ok', exitCode: 0 };
+    }
+  };
+  const reg2 = new Map([['main', main2], ['backup', backup2]]);
+  const plan2 = await resolveExecutionPlanAsync({ config, registry: reg2, homeDir, role: 'withSubPinned', noProtocol: true });
+  const task2 = prepareNewTask({ promptText: 'Explore work.', plan: plan2, homeDir });
+  const res2 = await runTaskWorker(task2.taskId, { homeDir, config, registry: reg2 });
+  assert.equal(res2.status, TASK_STATUS.COMPLETED);
+  assert.equal(res2.rawOutput, 'fallback ok');
+  assert.deepEqual(calls2, [['main', 'first'], ['backup', 'pinned', true], ['backup', 'pinned', false]]);
+
+  // Case 3: Legacy task without accountPinned still honors roles[].account.
+  const legacyTask = { role: 'architectPinned', agent: 'main', account: 'first', sandbox: 'read-only', pool: null, exclude: null, excludeOrchestrator: false, runCount: 1, taskId: 'tsk_legacy' };
+  const replacement = await resolveStartupReplacement({
+    config, registry: new Map([['main', main1]]), homeDir, task: legacyTask,
+    tried: new Map([['main', new Set(['first'])]]), signal: new AbortController().signal
+  });
+  assert.equal(replacement, null);
 });
 
 // Delegated regression contract: detached launch must pass the worker protocol
@@ -1115,9 +1264,10 @@ test('role noDelegation validates, resolves per-agent overrides, and injects pro
     homeDir, registry: { get: id => id === adapter.id ? adapter : null }, config: workerCfg
   });
 
-  assert.equal(prompts.length, 2);
-  assert.match(prompts[0], /ai-subagent, ai-orchestrator 스킬을 사용하지 마라\. 이 규칙은 다른 모든 지침/);
-  assert.match(prompts[1], /ai-subagent, ai-orchestrator 스킬을 사용하지 마라\. 이 규칙은 다른 모든 지침/);
+  const taskPrompts = prompts.filter(prompt => !prompt.startsWith('[startup-probe]'));
+  assert.equal(taskPrompts.length, 2);
+  assert.match(taskPrompts[0], /ai-subagent, ai-orchestrator 스킬을 사용하지 마라\. 이 규칙은 다른 모든 지침/);
+  assert.match(taskPrompts[1], /ai-subagent, ai-orchestrator 스킬을 사용하지 마라\. 이 규칙은 다른 모든 지침/);
 });
 
 // Delegated acceptance contract: prepareResumeTask accepts an optional custom
@@ -1148,9 +1298,10 @@ test('prepareResumeTask supports follow-up prompts for same-session and fresh-se
   await runTaskWorker(task.taskId, {
     homeDir, registry: { get: id => id === adapter.id ? adapter : null }, config: workerCfg
   });
-  assert.equal(prompts[1].sessionId, 'arch-sess-1');
-  assert.match(prompts[1].prompt, /Step 1 completed with 0 errors\./);
-  assert.doesNotMatch(prompts[1].prompt, /Original task request:/);
+  const taskPrompts = prompts.filter(entry => !entry.prompt.startsWith('[startup-probe]'));
+  assert.equal(taskPrompts[1].sessionId, 'arch-sess-1');
+  assert.match(taskPrompts[1].prompt, /Step 1 completed with 0 errors\./);
+  assert.doesNotMatch(taskPrompts[1].prompt, /Original task request:/);
 
   // Fresh session resume (session cleared) includes original request context alongside follow-up report.
   prepareResumeTask(task.taskId, {
@@ -1162,7 +1313,8 @@ test('prepareResumeTask supports follow-up prompts for same-session and fresh-se
   await runTaskWorker(task.taskId, {
     homeDir, registry: { get: id => id === adapter.id ? adapter : null }, config: workerCfg
   });
-  assert.equal(prompts[2].sessionId, null);
-  assert.match(prompts[2].prompt, /Step 2 completed\./);
-  assert.match(prompts[2].prompt, /Original task request:\nInitial design request\./);
+  const afterFreshResume = prompts.filter(entry => !entry.prompt.startsWith('[startup-probe]'));
+  assert.equal(afterFreshResume[2].sessionId, null);
+  assert.match(afterFreshResume[2].prompt, /Step 2 completed\./);
+  assert.match(afterFreshResume[2].prompt, /Original task request:\nInitial design request\./);
 });

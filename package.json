@@ -1,6 +1,6 @@
 {
   "name": "ai-companion",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Unified multi-agent orchestrator, detached worker runner, live monitor (TUI/Web UI), and MCP server",
   "type": "module",
   "engines": {

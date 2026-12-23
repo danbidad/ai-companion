@@ -3,6 +3,24 @@ import { spawnAgentProcess } from '../common.mjs';
 import { agyOriginalHome, fileAccountHome, ORIGINAL_HOME_ENV } from './home.mjs';
 
 const windows = new Map([['5h', 'fiveHour'], ['weekly', 'weekly']]);
+const quotaGroupNames = { claude: /\bclaude\b/i, gemini: /\bgemini\b/i };
+
+export function agyModelQuotaGroup(model) {
+  if (!model) return null;
+  return /^(?:claude[-\s]+)?(?:opus|sonnet)\b/i.test(model) ? 'claude' : 'gemini';
+}
+
+export function agyQuotaForGroup(usage, quotaGroup) {
+  const group = usage.groups?.find(({ name }) => quotaGroupNames[quotaGroup].test(name));
+  return {
+    ...usage,
+    source: group ? usage.source : 'unknown',
+    fiveHourRemaining: group?.fiveHourRemaining ?? null,
+    fiveHourReset: group?.fiveHourReset ?? null,
+    weeklyRemaining: group?.weeklyRemaining ?? null,
+    weeklyReset: group?.weeklyReset ?? null
+  };
+}
 
 export function parseAgyQuota(payload) {
   const data = payload?.command?.data;

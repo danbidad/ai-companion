@@ -20,14 +20,14 @@ Codex가 아닌 에이전트(Antigravity, Claude Code 등)는 Luna 서브에이�
 
 ## 지시서
 
-[../SKILL.md](../SKILL.md)의 `위임 실행` 항목을 담아 OS 임시 폴더(`$env:TEMP`) 아래 파일로 만들고 `-f`로 넘긴다. `ai-subagent`는 호출자 1명이 결과를 바로 받아 쓰는 보조 위임이므로 세션 문서(`--doc`/`--session`)를 따로 만들지 않고 결과를 직접 반환받는다. UI 검증은 `verify-ui.md`의 지시서 양식을 쓴다. 선보고·진행 보고 같은 공통 실행 규율과 최종 보고서 가이드라인은 `aic`가 자동 주입하므로 지시서에 옮기지 않는다.
+[../SKILL.md](../SKILL.md)의 `위임 실행` 항목을 담아 짧은 지시서는 `--prompt` (`-p`)로 문자열 하나를 넘긴다. 길거나 셸에서 따옴표 처리가 까다로운 지시서는 OS 임시 폴더(`$env:TEMP`)에 UTF-8 파일로 만들고 `-f`로 넘긴다. `ai-subagent`는 호출자 1명이 결과를 바로 받아 쓰는 보조 위임이므로 세션 문서(`--doc`/`--session`)를 따로 만들지 않고 결과를 직접 반환받는다. UI 검증은 `verify-ui.md`의 지시서 양식을 쓴다. 선보고·진행 보고 같은 공통 실행 규율과 최종 보고서 가이드라인은 `aic`가 자동 주입하므로 지시서에 옮기지 않는다.
 
 ## 실행과 감시
 
 `ai_companion` MCP 서버(`aic mcp`)가 세션에 연결되어 있으면 해당 MCP 도구를 우선 사용한다(기동·이벤트 대기·결과 조회·재개·취소). 연결이 없거나 불확실하면 아래 CLI를 쓴다.
 
 ```text
-기동:      aic run -d -r <역할> --danger|--sandbox read-only --cwd "<저장소 절대 경로>" -f "<지시서>" --json
+기동:      aic run -d -r <역할> --danger|--sandbox read-only --cwd "<저장소 절대 경로>" --prompt "<지시 내용>" --json
 감시:      aic watch <taskId...> --wake-on-alert --json
 결과:      aic result <taskId> --json
 이어가기:  aic resume <taskId> -d --json

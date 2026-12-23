@@ -1,6 +1,6 @@
 import { AGY_AUTH_MODES, DEFAULT_AGY_AUTH_MODE, isValidAgyAuthMode, normalizeAgyAuthMode, resolveAgyAccountEnv, resolveAgyAccountUnset } from '../adapters/agy/quota.mjs';
 import { syncAgyHomeForShell } from '../adapters/agy/home.mjs';
-import { TASK_STATUS, isToolEvent } from '../contracts.mjs';
+import { TASK_STATUS, isToolEvent, summarizeToolEvent } from '../contracts.mjs';
 import { discoverDefaultAccount, matchingAccountHomes } from '../core/account-router.mjs';
 
 export const taskIdOf = task => task.taskId ?? task.id;
@@ -206,29 +206,34 @@ export function unpackEvents(value) {
   return Array.isArray(value) ? value : value?.events ?? [];
 }
 
-function publicEvent(event) {
+function publicEvent(event, summarize = false) {
   if (!isToolEvent(event)) return event;
-  const { type, taskId, timestamp, run, toolCallId, ok } = event;
-  return { type, taskId, timestamp, run, toolCallId, ok };
+  const { type, taskId, timestamp, run, tool, toolCallId, ok } = event;
+  // Tool details stay hidden from list consumers by default; the dashboard
+  // opts in to the one-line summary (tool name plus brief detail).
+  const summary = summarize ? summarizeToolEvent(event) : '';
+  return { type, taskId, timestamp, run, ...(tool !== undefined && { tool }), toolCallId, ok,
+    ...(summary && { summary }) };
 }
 
-export async function readEventChanges(store, taskId, homeDir, cursor) {
+export async function readEventChanges(store, taskId, homeDir, cursor, { summarize = false } = {}) {
   const options = cursor?.offset === undefined ? { homeDir } : { homeDir, fromOffset: cursor.offset };
   const value = await readOptional((id, opts) => store.readEvents(id, opts), taskId, options);
   const events = unpackEvents(value);
+  const toPublic = event => publicEvent(event, summarize);
   // The core exposes a byte cursor. An injected store can also return an ordered event array.
-  if (Number.isSafeInteger(value?.nextOffset)) return { events: events.map(publicEvent), cursor: { offset: value.nextOffset }, reset: !cursor };
+  if (Number.isSafeInteger(value?.nextOffset)) return { events: events.map(toPublic), cursor: { offset: value.nextOffset }, reset: !cursor };
   const last = cursor?.count ? JSON.stringify(events[cursor.count - 1]) : undefined;
   const reset = !cursor || last !== cursor.last;
-  return { events: events.slice(reset ? 0 : cursor.count ?? 0).map(publicEvent), reset,
+  return { events: events.slice(reset ? 0 : cursor.count ?? 0).map(toPublic), reset,
     cursor: { count: events.length, last: JSON.stringify(events.at(-1)) } };
 }
 
-export async function recentEvents(store, taskId, { homeDir, limit }) {
+export async function recentEvents(store, taskId, { homeDir, limit, summarize = false }) {
   if (limit === 0) return [];
   const events = unpackEvents(await readOptional((id, options) => store.readEvents(id, options), taskId, { homeDir }));
   const sliced = limit === undefined ? events : events.slice(-limit);
-  return sliced.map(publicEvent);
+  return sliced.map(event => publicEvent(event, summarize));
 }
 
 export async function readOptional(read, ...args) {

@@ -260,7 +260,7 @@ export function getDefaultConfig() {
     },
     agents: {
       codex: {
-        weeklyPercentPerFull5h: 15, defaultQuotaCost5h: 10,
+        weeklyPercentPerFull5h: 100 / 7, defaultQuotaCost5h: 10,
         accounts: {}, quotaCommand: null
       },
       claude: agentDefaults(),
@@ -610,7 +610,7 @@ export function resolveExecutionPlan({
     ?? (resolvedDoc ? (detectHostSessionId(env) ?? presentString(fallbackSession)) : null);
 
   return {
-    agent, role, effort, sandbox, account, pool, exclude, excludeOrchestrator,
+    agent, role, effort, sandbox, account, accountPinned: account !== null, pool, exclude, excludeOrchestrator,
     model: resolvedModel,
     quotaCost5h: effectivePreset.quotaCost5h ?? agentConfig.defaultQuotaCost5h ?? config.defaultQuotaCost5h ?? null,
     instructions: effectivePreset.instructions ?? agentConfig.instructions ?? config.instructions ?? null,

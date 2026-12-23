@@ -14,7 +14,7 @@ export const NO_DELEGATION_FILE = path.join(ASSETS_DIR, 'protocols', 'no-delegat
 export const BIN_PATH = path.join(PACKAGE_ROOT, 'bin', 'ai-companion.mjs');
 
 export const APP_NAME = 'ai-companion';
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 export const TASK_STATUS = Object.freeze({
   STARTING: 'starting',
@@ -94,6 +94,90 @@ export const DEFAULT_KEEPALIVE = Object.freeze({
 });
 
 export const isToolEvent = event => event.type === EVENT_TYPES.TOOL_START || event.type === EVENT_TYPES.TOOL_END;
+
+const TOOL_SUMMARY_MAX_LENGTH = 160;
+
+function toolSummaryText(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  return String(value).replace(/\s+/g, ' ').trim();
+}
+
+function toolSummaryValue(input, ...keys) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
+  for (const key of keys) {
+    for (const [name, value] of Object.entries(input)) {
+      if (name.toLowerCase() === key.toLowerCase()) {
+        const text = toolSummaryText(value);
+        if (text) return text;
+      }
+    }
+  }
+  return '';
+}
+
+function subagentSummaryPieces(input) {
+  if (!input || typeof input !== 'object') return [];
+  const pieces = [];
+  if (Array.isArray(input.subagents) && input.subagents.length) {
+    const subs = input.subagents.filter(entry => entry && typeof entry === 'object');
+    const names = subs.map(entry => toolSummaryText(entry.type_name ?? entry.type ?? entry.name ?? entry.subagent_type)).filter(Boolean);
+    if (names.length) pieces.push(names.join(', '));
+    const first = subs[0] ?? {};
+    pieces.push(toolSummaryText(first.title ?? first.description), toolSummaryText(first.role), toolSummaryText(first.model));
+    return pieces.filter(Boolean);
+  }
+  pieces.push(
+    toolSummaryValue(input, 'tool'),
+    toolSummaryValue(input, 'description', 'title'),
+    toolSummaryValue(input, 'subagent_type', 'type_name', 'agent_type'),
+    toolSummaryValue(input, 'agentPath', 'agent_path'),
+    toolSummaryValue(input, 'name'),
+    toolSummaryValue(input, 'model'),
+    toolSummaryValue(input, 'reasoningEffort', 'reasoning_effort', 'effort')
+  );
+  if (!toolSummaryValue(input, 'description', 'title')) pieces.push(toolSummaryText(input.prompt));
+  return pieces.filter(Boolean);
+}
+
+function isSubagentToolEvent(tool, input) {
+  if (/subagent|sub_agent|collab/i.test(tool) || tool === 'Agent') return true;
+  if (!input || typeof input !== 'object') return false;
+  return Array.isArray(input.subagents)
+    || Boolean(toolSummaryValue(input, 'subagent_type', 'type_name', 'agentPath', 'agent_path'));
+}
+
+/**
+ * Render a tool event as a single-line summary for activity displays:
+ * the tool name plus, for subagents, title/type/role/model details, or
+ * (with detail enabled) the adapter summary and the main input value.
+ * @param {object} event
+ * @param {{ includeDetail?: boolean }} [options] - false omits free-form summary/input detail (task-card use)
+ * @returns {string}
+ */
+export function summarizeToolEvent(event, { includeDetail = true } = {}) {
+  if (!event || typeof event !== 'object') return '';
+  const tool = toolSummaryText(event.tool);
+  const input = event.input;
+  const summary = toolSummaryText(event.summary);
+  const details = [];
+  if (isSubagentToolEvent(tool, input)) {
+    if (includeDetail && summary && summary !== tool) details.push(summary);
+    details.push(...subagentSummaryPieces(input));
+  } else if (includeDetail) {
+    if (summary) details.push(summary);
+    if (typeof input === 'string' || typeof input === 'number') details.push(toolSummaryText(input));
+    else if (input && typeof input === 'object') {
+      details.push(toolSummaryValue(input,
+        'file_path', 'filePath', 'path', 'command', 'query', 'url', 'pattern', 'title', 'description', 'name'));
+    }
+  }
+  const parts = [];
+  for (const part of [tool, ...details]) {
+    if (part && !parts.includes(part)) parts.push(part);
+  }
+  const text = parts.join(' · ');
+  return text.length > TOOL_SUMMARY_MAX_LENGTH ? `${text.slice(0, TOOL_SUMMARY_MAX_LENGTH - 1)}…` : text;
+}
 
 /**
  * Create a normalized event envelope ready for appending to events.jsonl.
